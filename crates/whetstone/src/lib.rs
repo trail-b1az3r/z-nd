@@ -331,7 +331,7 @@ impl Bundle {
         let host = self.host.clone();
         let page = (opts.page_url.clone().unwrap_or_else(|| "https://example.com/".into()), opts.page_title.clone().unwrap_or_else(|| "Example".into()));
         let seed = opts.seed;
-        let vm = opts.vm;
+        let (vm, tree) = (opts.vm, opts.tree);
         Program::load_with(
             &self.entry,
             &read,
@@ -342,6 +342,9 @@ impl Bundle {
                 }
                 if vm {
                     it.vm = true;
+                }
+                if tree {
+                    it.vm = false;
                 }
             },
             Options { extenders: &ext_refs, extensions: self.extensions.clone() },
@@ -378,9 +381,11 @@ pub struct RunOptions {
     pub page_url: Option<String>,
     pub page_title: Option<String>,
     pub seed: Option<u64>,
-    /// Run functions on the bytecode VM where it can (the rest stay on the
-    /// tree walker). Also on when `ZSHARPEND_VM=1` is set.
+    /// Run on the bytecode VM. It's the default, so this only overrides
+    /// `ZSHARPEND_VM=0`.
     pub vm: bool,
+    /// Run on the tree walker instead of the VM (also `ZSHARPEND_VM=0`).
+    pub tree: bool,
 }
 
 /// The canvas a program left in `canvas` or `screen`, as PNG.

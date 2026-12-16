@@ -162,3 +162,38 @@ fn Main() { Printl("ran") }
     );
     assert_eq!(e, "line 3: expected int, got string (seven)\nline 4: expected text, got int (5)\nline 6: expected map<text, int>, got map ({a: x})");
 }
+
+#[test]
+fn element_and_field_assignments_are_checked() {
+    let out = run(r#"
+struct Item { name: text, price: float }
+fn Main() {
+    xs: list<int> = [1, 2, 3]
+    fs: list<float> = [1.5]
+    m: map<text, int> = { a: 1 }
+    xs[0] = 9
+    xs[1] += 1
+    fs[0] = 2
+    m.b = 2
+    m["c"] = 3
+    xs[1:3] = [7, 8, 9]
+    let loose = [1]
+    loose[0] = "anything"
+    it := Item { name: "tea", price: 1 }
+    it.price = 3
+    Printl(xs, fs, m, loose, it.name)
+}
+"#);
+    assert_eq!(out, "[9, 7, 8, 9] [2.0] {a: 1, b: 2, c: 3} [\"anything\"] tea\n");
+    for (stmt, msg) in [
+        ("xs: list<int> = [1]\n    xs[0] = \"x\"", "`xs` is list<int>, can't put string (x) in it"),
+        ("m: map<text, int> = {}\n    m.k = \"y\"", "`m` is map<text, int>, can't put string (y) in it"),
+        ("m: map<text, int> = {}\n    m[\"k\"] = null.as(text?) ?? \"y\"", "can't put string (y)"),
+        ("xs: list<int> = [1]\n    xs[0:1] = [\"z\"]", "can't put string (z)"),
+        ("it := Item { name: \"a\" }\n    it.name = 5", "Item.name is text, can't assign int (5)"),
+        ("Item(5)", "Item.name: expected text, got int (5)"),
+    ] {
+        let e = run_err(&format!("struct Item {{ name: text }}\nfn Main() {{\n    {stmt}\n}}\n"));
+        assert!(e.contains(msg), "{stmt}: {e}");
+    }
+}

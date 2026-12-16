@@ -1,0 +1,101 @@
+// Facts from a home page's HTML, with plain string work: no regex engine,
+// no DOM. Good enough for <title>, <meta>, <html lang> and counting links
+// on real-world pages, which are often not well-formed.
+
+const ENTITIES = [["&amp;", "&"], ["&lt;", "<"], ["&gt;", ">"], ["&quot;", "\""], ["&#39;", "'"], ["&#039;", "'"], ["&apos;", "'"], ["&nbsp;", " "], ["&#x27;", "'"], ["&mdash;", "—"], ["&ndash;", "–"], ["&#8211;", "–"], ["&#8212;", "—"], ["&raquo;", "»"], ["&laquo;", "«"], ["&middot;", "·"], ["&#124;", "|"], ["&copy;", "©"], ["&reg;", "®"]]
+
+// Whitespace runs to one space, entities decoded, trimmed, at most `max` characters.
+fn clean_text(s, max = 200) {
+    var t = s
+    for e in ENTITIES { t = t.replace(e[0], e[1]) }
+    for ws in ["\r", "\n", "\t"] { t = t.replace(ws, " ") }
+    while t.contains("  ") { t = t.replace("  ", " ") }
+    t = trim(t)
+    if len(t) > max { t = t[:max - 1] + "…" }
+    return t
+}
+
+// The value of attribute `name` in one tag (`low` is the tag in lower case,
+// `tag` as written), or null.
+fn attr(low, tag, name) {
+    var start = 0
+    loop {
+        let i = index_of(low, name, start)
+        if i < 0 { return null }
+        start = i + len(name)
+        // a whole attribute name: preceded by space, followed by `=`
+        let before = i > 0 ? low[i - 1] : " "
+        if !(before in [" ", "\n", "\t", "\r", "/"]) { continue }
+        var j = i + len(name)
+        while j < len(low) and low[j] in [" ", "\n", "\t", "\r"] { j += 1 }
+        if j >= len(low) or low[j] != "=" { continue }
+        j += 1
+        while j < len(low) and low[j] in [" ", "\n", "\t", "\r"] { j += 1 }
+        if j >= len(low) { return "" }
+        let q = low[j]
+        if q == "\"" or q == "'" {
+            let end = index_of(low, q, j + 1)
+            return end < 0 ? tag[j + 1:] : tag[j + 1:end]
+        }
+        var end = j
+        while end < len(low) and !(low[end] in [" ", ">", "\n", "\t", "\r"]) { end += 1 }
+        return tag[j:end]
+    }
+}
+
+// Every `<name …>` tag (as written) in `html`, looking at most `limit` tags.
+fn tags(html, low, name, limit = 400) {
+    var out = []
+    var start = 0
+    while len(out) < limit {
+        let i = index_of(low, "<" + name, start)
+        if i < 0 { break }
+        let after = i + 1 + len(name) < len(low) ? low[i + 1 + len(name)] : ">"
+        start = i + 1
+        if !(after in [" ", "\n", "\t", "\r", ">", "/"]) { continue }
+        let end = index_of(low, ">", i)
+        if end < 0 { break }
+        out.push(html[i:end + 1])
+        start = end
+    }
+    return out
+}
+
+// { title, description, generator, lang, links, charset } of a page.
+fn page_facts(html) {
+    // the <head> is where the metadata lives; links are counted over the whole page
+    let low_all = lower(html)
+    var head_end = index_of(low_all, "</head")
+    if head_end < 0 { head_end = len(html) < 200000 ? len(html) : 200000 }
+    let head = html[:head_end]
+    let low = low_all[:head_end]
+    var facts = { title: "", description: "", generator: "", lang: "", charset: "", links: 0 }
+
+    let t = index_of(low, "<title")
+    if t >= 0 {
+        let open_end = index_of(low, ">", t)
+        let close = index_of(low, "</title", open_end)
+        if open_end >= 0 and close > open_end { facts.title = clean_text(head[open_end + 1:close]) }
+    }
+    for tag in tags(head, low, "meta") {
+        let tl = lower(tag)
+        let key = lower(attr(tl, tag, "name") ?? attr(tl, tag, "property") ?? "")
+        let content = attr(tl, tag, "content")
+        if (key == "description" or (key == "og:description" and facts.description == "")) and content != null {
+            facts.description = clean_text(content, 300)
+        } elif key == "og:title" and facts.title == "" and content != null {
+            facts.title = clean_text(content)
+        } elif key == "generator" and content != null {
+            facts.generator = clean_text(content, 80)
+        }
+        let cs = attr(tl, tag, "charset")
+        if cs != null and facts.charset == "" { facts.charset = lower(trim(cs)) }
+    }
+    let h = tags(html, low_all, "html", 1)
+    if len(h) > 0 {
+        let hl = lower(h[0])
+        facts.lang = lower(trim(attr(hl, h[0], "lang") ?? ""))
+    }
+    for sep in ["<a ", "<a\n", "<a\t"] { facts.links += len(split(low_all, sep)) - 1 }
+    return facts
+}

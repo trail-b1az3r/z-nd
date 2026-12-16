@@ -1,15 +1,21 @@
 //! The bytecode VM: an optional second engine beside the tree walker.
 //!
-//! A function body is compiled once, the first time it's called, into
-//! flat instructions over numbered local slots. Anything the compiler
-//! doesn't cover yet (closures, `match`, comprehensions, `switch`,
-//! typed or constant declarations…) makes it decline that function, which
-//! then runs in the tree walker as before, so turning the VM on never
-//! changes what a program can do. Both engines share the interpreter's
-//! values, operators, built-ins and sandbox limits.
+//! A function body is compiled once, the first time it's called. Most
+//! functions compile in *slot mode*: flat instructions over numbered local
+//! slots. A function using something slot mode can't express (closures,
+//! which capture their scope; `match`, comprehensions, `switch`, typed or
+//! constant declarations, keyword arguments…) compiles in *scoped mode*
+//! instead: its locals live in real scopes that the bytecode pushes and
+//! pops exactly where the tree walker would, control flow and expressions
+//! are still bytecode, and those constructs are evaluated by the shared
+//! evaluator against the frame's live scope. So every function with a
+//! body runs on the VM and behaves exactly as in the tree walker. Both
+//! engines share the interpreter's values, operators, built-ins and
+//! sandbox limits.
 //!
-//! Turn it on with `Interp::vm = true` (`whetstone run --vm`, or
-//! `ZSHARPEND_VM=1`).
+//! The VM is the default engine. `Interp::vm = false` (`whetstone run
+//! --tree`, `zap run --tree`, or `ZSHARPEND_VM=0`) runs the tree walker
+//! instead, which stays a first-class mode.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -61,20 +67,47 @@ enum Op {
     Throw,
     /// Pop the iterable; start a loop over it.
     ForInit(usize),
-    /// Next item into the slots, or jump to the exit.
-    ForNext { var: usize, index: Option<usize>, exit: usize },
+    /// Next item into the slots (or, scoped, a new scope), or jump to the exit.
+    ForNext { var: Bind, index: Option<Bind>, exit: usize },
     ForEnd,
-    /// Catch throws from here: jump to the handler, the error in a slot.
-    TryStart { handler: usize, slot: Option<usize> },
+    /// Catch throws from here: jump to the handler, the error in a slot
+    /// (or, with `push`, on the stack).
+    TryStart { handler: usize, slot: Option<usize>, push: bool },
     TryEnd,
+    /// The value on top is going into an element of the named variable:
+    /// check it against the type that variable kept.
+    CheckElem(usize, usize),
+    // ── scoped mode ──
+    /// Enter / leave a block's scope.
+    PushScope,
+    PopScope,
+    /// Pop a value into a new variable of the current scope.
+    Declare(usize),
+    /// Evaluate `exprs[i]` in the current scope (shared evaluator).
+    EvalExpr(usize),
+    /// Run `stmts[i]` in the current scope; a `break` / `continue` it
+    /// raises jumps to `brk` / `cont` (which leave the enclosing loop's
+    /// scopes), a `return` returns.
+    ExecStmt { stmt: usize, brk: Option<usize>, cont: Option<usize> },
+}
+
+/// Where a loop variable goes: a slot, or (scoped) a name in a new scope.
+#[derive(Debug, Clone, Copy)]
+enum Bind {
+    Slot(usize),
+    Name(usize),
 }
 
 pub struct Code {
     ops: Vec<Op>,
     consts: Vec<Value>,
     names: Vec<String>,
+    exprs: Vec<Expr>,
+    stmts: Vec<Stmt>,
     slots: usize,
     params: usize,
+    /// Compiled in scoped mode (see the module docs).
+    pub scoped: bool,
 }
 
 /// Why the compiler passed a function to the tree walker.
@@ -83,6 +116,9 @@ pub struct Declined(pub &'static str);
 struct Loop {
     breaks: Vec<usize>,
     continues: Vec<usize>,
+    /// Scopes open outside the loop (scoped mode): a break/continue
+    /// leaves the ones opened since.
+    depth: usize,
 }
 
 struct Compiler {
@@ -92,22 +128,40 @@ struct Compiler {
     scopes: Vec<Vec<(String, usize)>>,
     slots: usize,
     loops: Vec<Loop>,
-    /// try blocks open around the current point (break/continue can't leave them here)
+    /// try blocks open inside the innermost loop (slot mode can't leave them
+    /// with break/continue; scoped mode closes them first)
     tries: usize,
+    scoped: bool,
+    /// Scopes pushed at the current point (scoped mode).
+    depth: usize,
+    exprs: Vec<Expr>,
+    stmts: Vec<Stmt>,
 }
 
+/// Compile a function: in slot mode when it can, else in scoped mode.
+/// Only a declaration without a body is declined.
 pub fn compile(def: &FuncDef) -> Result<Code, Declined> {
     let body = def.body.as_ref().ok_or(Declined("declaration only"))?;
-    let mut c = Compiler { ops: vec![], consts: vec![], names: vec![], scopes: vec![vec![]], slots: 0, loops: vec![], tries: 0 };
-    for p in &def.params {
-        c.declare(&p.name);
+    match compile_mode(def, body, false) {
+        Ok(c) => Ok(c),
+        Err(_) => compile_mode(def, body, true),
     }
+}
+
+fn compile_mode(def: &FuncDef, body: &[Stmt], scoped: bool) -> Result<Code, Declined> {
+    let mut c = Compiler { ops: vec![], consts: vec![], names: vec![], scopes: vec![vec![]], slots: 0, loops: vec![], tries: 0, scoped, depth: 0, exprs: vec![], stmts: vec![] };
+    if !scoped {
+        for p in &def.params {
+            c.declare(&p.name);
+        }
+    }
+    // scoped: the parameters are already in the function's scope
     let params = c.slots;
     c.block(body)?;
     let k = c.konst(Value::Null);
     c.ops.push(Op::Const(k));
     c.ops.push(Op::Return);
-    Ok(Code { ops: c.ops, consts: c.consts, names: c.names, slots: c.slots, params })
+    Ok(Code { ops: c.ops, consts: c.consts, names: c.names, exprs: c.exprs, stmts: c.stmts, slots: c.slots, params, scoped })
 }
 
 impl Compiler {
@@ -119,6 +173,9 @@ impl Compiler {
     }
 
     fn local(&self, name: &str) -> Option<usize> {
+        if self.scoped {
+            return None; // every name lives in a real scope
+        }
         self.scopes.iter().rev().find_map(|sc| sc.iter().rev().find(|(n, _)| n == name).map(|(_, s)| *s))
     }
 
@@ -139,6 +196,84 @@ impl Compiler {
         self.ops.len()
     }
 
+    /// Assigning into an element of a variable that isn't a slot local
+    /// (only those can have kept a type): check the element.
+    fn check_elem(&mut self, target: &Expr, line: usize) {
+        if let Expr::Var(n, _) = target {
+            if self.local(n).is_none() {
+                let i = self.name(n);
+                self.ops.push(Op::CheckElem(i, line));
+            }
+        }
+    }
+
+    /// A new variable holding the value on the stack.
+    fn bind(&mut self, name: &str) {
+        if self.scoped {
+            let i = self.name(name);
+            self.ops.push(Op::Declare(i));
+        } else {
+            let s = self.declare(name);
+            self.ops.push(Op::StoreLocal(s));
+        }
+    }
+
+    /// Slot mode: give up on this function. Scoped mode: evaluate the
+    /// expression with the shared evaluator.
+    fn delegate_expr(&mut self, e: &Expr, why: &'static str) -> Result<(), Declined> {
+        if !self.scoped {
+            return Err(Declined(why));
+        }
+        self.exprs.push(e.clone());
+        self.ops.push(Op::EvalExpr(self.exprs.len() - 1));
+        Ok(())
+    }
+
+    /// Slot mode: give up. Scoped mode: run the statement with the shared
+    /// evaluator, routing a break/continue it raises to the enclosing loop.
+    fn delegate_stmt(&mut self, s: &Stmt, why: &'static str) -> Result<(), Declined> {
+        if !self.scoped {
+            return Err(Declined(why));
+        }
+        self.stmts.push(s.clone());
+        let at = self.here();
+        self.ops.push(Op::ExecStmt { stmt: self.stmts.len() - 1, brk: None, cont: None });
+        if !self.loops.is_empty() {
+            let j = self.here();
+            self.ops.push(Op::Jump(0));
+            let b = self.here();
+            self.leave_loop(true);
+            let c = self.here();
+            self.leave_loop(false);
+            let end = self.here();
+            self.patch(j, end);
+            if let Op::ExecStmt { brk, cont, .. } = &mut self.ops[at] {
+                *brk = Some(b);
+                *cont = Some(c);
+            }
+        }
+        Ok(())
+    }
+
+    /// `break` / `continue`: close what was opened inside the loop, then jump.
+    fn leave_loop(&mut self, is_break: bool) {
+        let depth = self.loops.last().map(|l| l.depth).unwrap_or(0);
+        for _ in 0..self.tries {
+            self.ops.push(Op::TryEnd);
+        }
+        for _ in depth..self.depth {
+            self.ops.push(Op::PopScope);
+        }
+        let at = self.here();
+        let l = self.loops.last_mut().unwrap();
+        if is_break {
+            l.breaks.push(at);
+        } else {
+            l.continues.push(at);
+        }
+        self.ops.push(Op::Jump(0));
+    }
+
     fn patch(&mut self, at: usize, to: usize) {
         match &mut self.ops[at] {
             Op::Jump(t) | Op::Branch(t) | Op::JumpIfFalsy(t) | Op::JumpIfTruthy(t) | Op::JumpIfNotNull(t) => *t = to,
@@ -149,6 +284,14 @@ impl Compiler {
     }
 
     fn scoped(&mut self, b: &[Stmt]) -> Result<(), Declined> {
+        if self.scoped {
+            self.ops.push(Op::PushScope);
+            self.depth += 1;
+            self.block(b)?;
+            self.depth -= 1;
+            self.ops.push(Op::PopScope);
+            return Ok(());
+        }
         self.scopes.push(vec![]);
         let r = self.block(b);
         self.scopes.pop();
@@ -172,16 +315,18 @@ impl Compiler {
                         self.ops.push(Op::Const(k));
                     }
                 }
-                let slot = self.declare(name);
-                self.ops.push(Op::StoreLocal(slot));
+                self.bind(name);
             }
-            Stmt::Let { .. } => return Err(Declined("typed, constant or global declaration")),
+            Stmt::Let { .. } => return self.delegate_stmt(s, "typed, constant or global declaration"),
             Stmt::Assign { target, op, value, line } => {
                 let bin = if *op == "=" { None } else { Some(&op[..1]) };
                 // Binary ops take a &'static str: map the operator back to one.
                 let bin: Option<&'static str> = match bin {
                     None => None,
-                    Some(o) => Some(static_op(o).ok_or(Declined("unusual compound assignment"))?),
+                    Some(o) => match static_op(o) {
+                        Some(o) => Some(o),
+                        None => return self.delegate_stmt(s, "unusual compound assignment"),
+                    },
                 };
                 match target {
                     Expr::Var(n, _) => {
@@ -214,6 +359,7 @@ impl Compiler {
                         } else {
                             self.expr(value)?;
                         }
+                        self.check_elem(o, *line);
                         self.ops.push(Op::SetIndex(*line));
                     }
                     Expr::Field(o, f, false) => {
@@ -227,10 +373,11 @@ impl Compiler {
                         } else {
                             self.expr(value)?;
                         }
+                        self.check_elem(o, *line);
                         let n = self.name(f);
                         self.ops.push(Op::SetField(n, *line));
                     }
-                    _ => return Err(Declined("assignment to a slice or pattern")),
+                    _ => return self.delegate_stmt(s, "assignment to a slice or pattern"),
                 }
             }
             Stmt::Expr(e, _) => {
@@ -267,7 +414,7 @@ impl Compiler {
                 self.expr(cond)?;
                 let br = self.here();
                 self.ops.push(Op::Branch(0));
-                self.loops.push(Loop { breaks: vec![], continues: vec![] });
+                self.loops.push(Loop { breaks: vec![], continues: vec![], depth: self.depth });
                 let tries = std::mem::replace(&mut self.tries, 0);
                 self.scoped(body)?;
                 self.tries = tries;
@@ -286,13 +433,24 @@ impl Compiler {
                 self.expr(iter)?;
                 self.ops.push(Op::ForInit(*line));
                 self.scopes.push(vec![]);
-                let v = self.declare(var);
-                let ix = index.as_ref().map(|n| self.declare(n));
+                let (v, ix) = if self.scoped {
+                    (Bind::Name(self.name(var)), index.as_ref().map(|n| Bind::Name(self.name(n))))
+                } else {
+                    (Bind::Slot(self.declare(var)), index.as_ref().map(|n| Bind::Slot(self.declare(n))))
+                };
                 let top = self.here();
                 self.ops.push(Op::ForNext { var: v, index: ix, exit: 0 });
-                self.loops.push(Loop { breaks: vec![], continues: vec![] });
+                self.loops.push(Loop { breaks: vec![], continues: vec![], depth: self.depth });
                 let tries = std::mem::replace(&mut self.tries, 0);
-                self.scoped(body)?;
+                if self.scoped {
+                    // ForNext opened the iteration's scope; the body runs in it
+                    self.depth += 1;
+                    self.block(body)?;
+                    self.depth -= 1;
+                    self.ops.push(Op::PopScope);
+                } else {
+                    self.scoped(body)?;
+                }
                 self.tries = tries;
                 self.ops.push(Op::Jump(top));
                 let exit = self.here();
@@ -319,18 +477,13 @@ impl Compiler {
                 self.ops.push(Op::Return);
             }
             Stmt::Break(_) | Stmt::Continue(_) => {
-                if self.tries > 0 {
+                if self.loops.is_empty() {
+                    return self.delegate_stmt(s, "break or continue outside a loop");
+                }
+                if self.tries > 0 && !self.scoped {
                     return Err(Declined("break or continue inside try"));
                 }
-                let is_break = matches!(s, Stmt::Break(_));
-                let at = self.here();
-                let l = self.loops.last_mut().ok_or(Declined("break or continue outside a loop"))?;
-                if is_break {
-                    l.breaks.push(at);
-                } else {
-                    l.continues.push(at);
-                }
-                self.ops.push(Op::Jump(0));
+                self.leave_loop(matches!(s, Stmt::Break(_)));
             }
             Stmt::Throw(e, _) => {
                 self.expr(e)?;
@@ -338,7 +491,7 @@ impl Compiler {
             }
             Stmt::Try { body, var, catch, .. } => {
                 let start = self.here();
-                self.ops.push(Op::TryStart { handler: 0, slot: None });
+                self.ops.push(Op::TryStart { handler: 0, slot: None, push: self.scoped });
                 self.tries += 1;
                 self.scoped(body)?;
                 self.tries -= 1;
@@ -347,6 +500,24 @@ impl Compiler {
                 self.ops.push(Op::Jump(0));
                 let h = self.here();
                 self.patch(start, h);
+                if self.scoped {
+                    // the handler put the error on the stack
+                    self.ops.push(Op::PushScope);
+                    self.depth += 1;
+                    match var {
+                        Some(n) => {
+                            let i = self.name(n);
+                            self.ops.push(Op::Declare(i));
+                        }
+                        None => self.ops.push(Op::Pop),
+                    }
+                    self.block(catch)?;
+                    self.depth -= 1;
+                    self.ops.push(Op::PopScope);
+                    let end = self.here();
+                    self.patch(j, end);
+                    return Ok(());
+                }
                 self.scopes.push(vec![]);
                 if let Some(n) = var {
                     let slot = self.declare(n);
@@ -365,13 +536,12 @@ impl Compiler {
                 self.ops.push(Op::Unpack(names.len(), *line));
                 // Unpack pushes the items last-first, so the first name pops first
                 for n in names {
-                    let s = self.declare(n);
-                    self.ops.push(Op::StoreLocal(s));
+                    self.bind(n);
                 }
             }
-            Stmt::Destructure { .. } => return Err(Declined("unpacking into existing names")),
-            Stmt::Print { .. } => return Err(Declined("HolyC print statement")),
-            Stmt::Switch { .. } => return Err(Declined("switch")),
+            Stmt::Destructure { .. } => return self.delegate_stmt(s, "unpacking into existing names"),
+            Stmt::Print { .. } => return self.delegate_stmt(s, "HolyC print statement"),
+            Stmt::Switch { .. } => return self.delegate_stmt(s, "switch"),
         }
         Ok(())
     }
@@ -515,11 +685,11 @@ impl Compiler {
             }
             Expr::Call(callee, args, line) => {
                 if args.iter().any(|a| matches!(a, Expr::Named(..))) {
-                    return Err(Declined("keyword arguments"));
+                    return self.delegate_expr(e, "keyword arguments");
                 }
                 if let Expr::Field(obj, name, opt) = &**callee {
                     if *opt {
-                        return Err(Declined("?. method call"));
+                        return self.delegate_expr(e, "?. method call");
                     }
                     self.expr(obj)?;
                     for a in args {
@@ -535,12 +705,12 @@ impl Compiler {
                 }
                 self.ops.push(Op::Call(args.len(), *line));
             }
-            Expr::Lambda(_) => return Err(Declined("closure")),
-            Expr::Match(..) => return Err(Declined("match")),
-            Expr::Comp { .. } => return Err(Declined("comprehension")),
-            Expr::StructLit(..) => return Err(Declined("struct literal")),
-            Expr::Named(..) => return Err(Declined("keyword argument")),
-            Expr::Path(..) => return Err(Declined("enum path")),
+            Expr::Lambda(_) => return self.delegate_expr(e, "closure"),
+            Expr::Match(..) => return self.delegate_expr(e, "match"),
+            Expr::Comp { .. } => return self.delegate_expr(e, "comprehension"),
+            Expr::StructLit(..) => return self.delegate_expr(e, "struct literal"),
+            Expr::Named(..) => return self.delegate_expr(e, "keyword argument"),
+            Expr::Path(..) => return self.delegate_expr(e, "enum path"),
         }
         Ok(())
     }
@@ -568,8 +738,10 @@ enum Iter {
 struct Handler {
     target: usize,
     slot: Option<usize>,
+    push: bool,
     stack: usize,
     iters: usize,
+    envs: usize,
 }
 
 /// Run compiled code. `args` fill the parameter slots; `outer` is the
@@ -583,9 +755,12 @@ pub fn run(it: &mut Interp, code: &Code, args: Vec<Value>, outer: &Env) -> Flow<
     let mut stack: Vec<Value> = Vec::with_capacity(16);
     let mut iters: Vec<Iter> = vec![];
     let mut handlers: Vec<Handler> = vec![];
+    // the scopes open in this frame, innermost last (only the function's
+    // own scope in slot mode)
+    let mut envs: Vec<Env> = vec![outer.clone()];
     let mut pc = 0;
     loop {
-        let r = step(it, code, &mut pc, &mut slots, &mut stack, &mut iters, &mut handlers, outer);
+        let r = step(it, code, &mut pc, &mut slots, &mut stack, &mut iters, &mut handlers, &mut envs);
         match r {
             Ok(Some(v)) => return Ok(v),
             Ok(None) => {}
@@ -593,8 +768,11 @@ pub fn run(it: &mut Interp, code: &Code, args: Vec<Value>, outer: &Env) -> Flow<
                 let h = handlers.pop().unwrap();
                 stack.truncate(h.stack);
                 iters.truncate(h.iters);
+                envs.truncate(h.envs);
                 if let Some(s) = h.slot {
                     slots[s] = v;
+                } else if h.push {
+                    stack.push(v);
                 }
                 pc = h.target;
             }
@@ -613,8 +791,10 @@ fn popn(stack: &mut Vec<Value>, n: usize) -> Vec<Value> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn step(it: &mut Interp, code: &Code, pc: &mut usize, slots: &mut [Value], stack: &mut Vec<Value>, iters: &mut Vec<Iter>, handlers: &mut Vec<Handler>, outer: &Env) -> Flow<Option<Value>> {
+fn step(it: &mut Interp, code: &Code, pc: &mut usize, slots: &mut [Value], stack: &mut Vec<Value>, iters: &mut Vec<Iter>, handlers: &mut Vec<Handler>, envs: &mut Vec<Env>) -> Flow<Option<Value>> {
     it.tick()?;
+    let outer = envs.last().expect("a frame always has its function scope").clone();
+    let outer = &outer;
     let op = &code.ops[*pc];
     *pc += 1;
     match op {
@@ -827,22 +1007,56 @@ fn step(it: &mut Interp, code: &Code, pc: &mut usize, slots: &mut [Value], stack
             };
             match next {
                 None => *pc = *exit,
-                Some((i, v)) => match index {
-                    Some(ix) => {
-                        slots[*var] = i;
-                        slots[*ix] = v;
+                Some((i, v)) => {
+                    let vals = match index {
+                        Some(ix) => vec![(*var, i), (*ix, v)],
+                        None => vec![(*var, v)],
+                    };
+                    if matches!(var, Bind::Name(_)) {
+                        envs.push(new_scope(Some(outer.clone())));
                     }
-                    None => slots[*var] = v,
-                },
+                    for (b, v) in vals {
+                        match b {
+                            Bind::Slot(s) => slots[s] = v,
+                            Bind::Name(n) => it.declare_var(envs.last().unwrap(), &code.names[n], v),
+                        }
+                    }
+                }
             }
         }
         Op::ForEnd => {
             iters.pop();
         }
-        Op::TryStart { handler, slot } => handlers.push(Handler { target: *handler, slot: *slot, stack: stack.len(), iters: iters.len() }),
+        Op::TryStart { handler, slot, push } => handlers.push(Handler { target: *handler, slot: *slot, push: *push, stack: stack.len(), iters: iters.len(), envs: envs.len() }),
         Op::TryEnd => {
             handlers.pop();
         }
+        Op::CheckElem(n, line) => {
+            let v = pop(stack);
+            let v = it.check_element(&code.names[*n], outer, v, false, *line)?;
+            stack.push(v);
+        }
+        Op::PushScope => envs.push(new_scope(Some(outer.clone()))),
+        Op::PopScope => {
+            if envs.len() > 1 {
+                envs.pop();
+            }
+        }
+        Op::Declare(n) => {
+            let v = pop(stack);
+            it.declare_var(outer, &code.names[*n], v);
+        }
+        Op::EvalExpr(i) => {
+            let v = it.eval(&code.exprs[*i], outer)?;
+            stack.push(v);
+        }
+        Op::ExecStmt { stmt, brk, cont } => match it.exec(&code.stmts[*stmt], outer) {
+            Ok(()) => {}
+            Err(Ctrl::Return(v)) => return Ok(Some(v)),
+            Err(Ctrl::Break) if brk.is_some() => *pc = brk.unwrap(),
+            Err(Ctrl::Continue) if cont.is_some() => *pc = cont.unwrap(),
+            Err(e) => return Err(e),
+        },
     }
     Ok(None)
 }

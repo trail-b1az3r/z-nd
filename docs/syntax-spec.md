@@ -180,9 +180,16 @@ it's parsed as before (so `default: …` in a `switch` is unchanged).
 A variable declared either way, or with `let name: T` where `T` is a
 checked type, **keeps its type**: assigning a value that doesn't match is a
 run-time error (`` `n` is int, can't assign string (x) ``); an int assigned
-to a float variable is stored as a float. Assigning into an element
-(`xs[0] = …`) is not checked. Re-declaring the name (`let n = …`) replaces
-the variable and its type.
+to a float variable is stored as a float. Assigning into an element through
+such a variable is checked against its element type too: `xs[0] = …` and
+`xs[a:b] = […]` for `list<T>`, `m.k = …` and `m["k"] = …` for
+`map<K, V>`. Changes made another way (`xs.push(…)`, or through another
+variable holding the same list) are not checked. Re-declaring the name
+(`let n = …`) replaces the variable and its type.
+
+A struct field declared with a checked type (`struct Item { name: text }`)
+is checked when the struct is made, by `Item { … }` or `Item(…)`, and when
+the field is assigned.
 
 `func name(args) -> Type` is the preferred function form in `.zxx`; `fn` is
 still accepted.
@@ -210,7 +217,6 @@ and values that aren't literals, are checked when they run.
 
 * Checking non-literal initialisers and call arguments before running
   (type inference across expressions).
-* Checking assignments into elements of typed lists and maps.
 
 Rust- and Python-style forms (`fn`, `let mut`, `trait`, `?`, comprehensions)
 remain accepted in `.zxx`; none becomes mandatory.

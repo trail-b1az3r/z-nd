@@ -1,0 +1,10 @@
+{
+  "name": "sitescan",
+  "version": "0.1.0",
+  "entry": "src/main.zxx",
+  "description": "Fetch the home pages of random websites, politely, and report what they are",
+  "extenders": [
+    "os"
+  ],
+  "dependencies": {}
+}

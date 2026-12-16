@@ -41,6 +41,6 @@ The evolution plan for a less Rust-shaped language, runtime-interpreted types, a
 
 ## Status
 
-Whetstone checks and bundles programs and runs them on the Zsharpend interpreter; `--vm` runs functions on a bytecode VM instead, with the interpreter as fallback. It doesn't generate machine code. The standard library's names are frozen in [docs/stdlib-api.txt](docs/stdlib-api.txt), and the first self-hosted piece, a lexer written in Zsharpend, lives in [selfhost/](selfhost). Progress is in [the roadmap](docs/native-language-roadmap.md). Script extenders are compiled into the host (Rust can't safely load native plugins at run time). StonedGem's browser runtime loads Z#++ scripts today; `.zxx` scripts need it built with this crate, which has the same API.
+Whetstone checks and bundles programs and runs them on Zsharpend's bytecode VM; `--tree` runs them on the tree-walking interpreter instead. It doesn't generate machine code. The standard library's names are frozen in [docs/stdlib-api.txt](docs/stdlib-api.txt), and the self-hosted pieces, a lexer and a parser written in Zsharpend that match the Rust ones exactly, live in [selfhost/](selfhost). Progress is in [the roadmap](docs/native-language-roadmap.md). Script extenders are compiled into the host (Rust can't safely load native plugins at run time). StonedGem's browser runtime loads Z#++ scripts today; `.zxx` scripts need it built with this crate, which has the same API.
 
 MIT licensed. Zsharpend grew from Z#++ (StonedGem) and [Z#](https://github.com/sam-astro/Z-Sharp) by Sam-astro.

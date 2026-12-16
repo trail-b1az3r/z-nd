@@ -1,0 +1,14 @@
+import "../src/robots.zxx"
+
+assert(allows_home("", "sitescan"), "empty file allows")
+assert(!allows_home("User-agent: *\nDisallow: /\n", "sitescan"), "everyone blocked")
+assert(allows_home("User-agent: *\nDisallow:\n", "sitescan"), "empty Disallow allows")
+assert(allows_home("User-agent: *\nDisallow: /admin\nDisallow: /*.pdf$\n", "sitescan"), "other paths only")
+assert(!allows_home("User-agent: *\nDisallow: /*\n", "sitescan"), "wildcard blocks")
+assert(allows_home("User-agent: *\nDisallow: /\nAllow: /$\n", "sitescan"), "Allow wins a tie")
+// a group naming us replaces the * group, both ways
+assert(allows_home("User-agent: *\nDisallow: /\n\nUser-agent: SiteScan\nAllow: /\n", "sitescan"), "our group allows")
+assert(!allows_home("User-agent: *\nAllow: /\n\nUser-agent: googlebot\nUser-agent: sitescan\nDisallow: / # no\n", "sitescan"), "our group blocks")
+assert(allows_home("User-agent: googlebot\nDisallow: /\n", "sitescan"), "someone else's group")
+assert(!allows_home("user-agent: *\r\ndisallow: /\r\n", "sitescan"), "case and CRLF")
+Printl("ok")

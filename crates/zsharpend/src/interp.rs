@@ -117,7 +117,9 @@ impl Interp {
             traits: HashMap::new(),
             implemented: HashMap::new(),
             modules: HashMap::new(),
-            vm: std::env::var_os("ZSHARPEND_VM").is_some_and(|v| v != "0" && !v.is_empty()),
+            // The bytecode VM is the default engine; `ZSHARPEND_VM=0` (or
+            // `--tree`) runs the tree walker instead.
+            vm: std::env::var_os("ZSHARPEND_VM").is_none_or(|v| v != "0"),
             vm_cache: HashMap::new(),
             vm_stats: (0, 0),
         };
@@ -386,6 +388,11 @@ impl Interp {
         Ok(last)
     }
 
+    /// A new variable in `env` (the VM's scoped mode).
+    pub(crate) fn declare_var(&mut self, env: &Env, name: &str, v: Value) {
+        self.declare(env, name, v, false);
+    }
+
     fn declare(&mut self, env: &Env, name: &str, v: Value, constant: bool) {
         let mut s = env.borrow_mut();
         s.vars.insert(name.to_string(), v);
@@ -533,6 +540,47 @@ impl Interp {
         }
     }
 
+    /// The type variable `name` kept (`xs: list<int>`, `n := 0`), if any.
+    fn kept_type(&self, name: &str, env: &Env) -> Option<Rc<TypeSpec>> {
+        let mut cur = Some(env.clone());
+        while let Some(s) = cur {
+            if s.borrow().vars.contains_key(name) {
+                return s.borrow().types.get(name).cloned();
+            }
+            cur = s.borrow().parent.clone();
+        }
+        None
+    }
+
+    /// A value assigned into an element of variable `var` (`xs[i] = v`,
+    /// `xs[a:b] = [..]` with `slice`, `m.k = v`): checked against the
+    /// element type of the type `var` kept, if it kept one.
+    pub(crate) fn check_element(&self, var: &str, env: &Env, v: Value, slice: bool, line: usize) -> Flow<Value> {
+        let Some(t) = self.kept_type(var, env) else { return Ok(v) };
+        let mut t = &*t;
+        while let TypeSpec::Optional(inner) = t {
+            t = inner;
+        }
+        let elem = match t {
+            TypeSpec::List(e) | TypeSpec::Array(e) => &**e,
+            TypeSpec::Map(_, e) if !slice => &**e,
+            _ => return Ok(v),
+        };
+        let bad = |x: &Value| throw(format!("line {line}: `{var}` is {t}, can't put {} ({x}) in it", x.type_name()));
+        if slice {
+            if let Value::List(items) = &v {
+                if let Some(x) = items.borrow().iter().find(|x| !elem.accepts(x, Some(self))) {
+                    return bad(x);
+                }
+            }
+            return Ok(v);
+        }
+        if !elem.accepts(&v, Some(self)) {
+            return bad(&v);
+        }
+        Ok(elem.widen(v))
+    }
+
     /// Does type `ty` (a struct or enum variant) implement trait `t`?
     pub fn implements(&self, ty: &str, t: &str) -> bool {
         let has = |n: &str| self.implemented.get(n).is_some_and(|ts| ts.iter().any(|x| x == t));
@@ -608,12 +656,26 @@ impl Interp {
             }
             Stmt::Assign { target, op, value, line } => {
                 let rhs = self.eval(value, env)?;
-                let v = if *op == "=" {
+                let mut v = if *op == "=" {
                     rhs
                 } else {
                     let cur = self.eval(target, env)?;
                     self.binary(&op[..1], cur, rhs, *line)?
                 };
+                // `xs[i] = v` / `m.k = v` through a variable that kept a type
+                match target {
+                    Expr::Index(o, _) | Expr::Field(o, _, false) => {
+                        if let Expr::Var(n, _) = &**o {
+                            v = self.check_element(n, env, v, false, *line)?;
+                        }
+                    }
+                    Expr::Subscript(o, subs) if subs.len() == 1 => {
+                        if let Expr::Var(n, _) = &**o {
+                            v = self.check_element(n, env, v, matches!(subs[0], Sub::Slice(..)), *line)?;
+                        }
+                    }
+                    _ => {}
+                }
                 self.assign(target, v, env, *line)
             }
             Stmt::Expr(e, _) => {
@@ -985,23 +1047,10 @@ impl Interp {
                     (other, _) => throw(format!("line {line}: can't assign into {}", other.type_name())),
                 }
             }
-            Expr::Field(obj, name, _) => match self.eval(obj, env)? {
-                Value::Struct(s) => {
-                    let mut s = s.borrow_mut();
-                    match s.fields.iter_mut().find(|(k, _)| k == name) {
-                        Some(slot) => {
-                            slot.1 = v;
-                            Ok(())
-                        }
-                        None => throw(format!("line {line}: {} has no field `{name}`", s.name)),
-                    }
-                }
-                Value::Map(m) => {
-                    m.borrow_mut().insert(name.clone(), v);
-                    Ok(())
-                }
-                other => throw(format!("line {line}: can't set `{name}` on {}", other.type_name())),
-            },
+            Expr::Field(obj, name, _) => {
+                let o = self.eval(obj, env)?;
+                self.set_field(o, name, v, line)
+            }
             _ => throw(format!("line {line}: can't assign to that")),
         }
     }
@@ -1078,6 +1127,18 @@ impl Interp {
     pub(crate) fn set_field(&mut self, o: Value, name: &str, v: Value, line: usize) -> Flow<()> {
         match o {
             Value::Struct(s) => {
+                // a field declared with a checked type (`name: text`) keeps it
+                let declared = {
+                    let st = s.borrow();
+                    self.structs.get(&st.name).and_then(|d| d.iter().find(|(f, _)| f == name).and_then(|(_, t)| t.clone()))
+                };
+                let v = match declared.as_ref().and_then(|t| self.checked_spec(t)) {
+                    Some(t) if !t.accepts(&v, Some(self)) => {
+                        return throw(format!("line {line}: {}.{name} is {t}, can't assign {} ({v})", s.borrow().name, v.type_name()));
+                    }
+                    Some(t) => t.widen(v),
+                    None => v,
+                };
                 let mut s = s.borrow_mut();
                 match s.fields.iter_mut().find(|(k, _)| k == name) {
                     Some(slot) => {
@@ -1343,7 +1404,19 @@ impl Interp {
         if args.len() > decl.len() {
             return Err(format!("{name} has {} fields, got {} values", decl.len(), args.len()));
         }
-        let fields = decl.iter().enumerate().map(|(i, (f, _))| (f.clone(), args.get(i).cloned().unwrap_or(Value::Null))).collect();
+        let mut fields = vec![];
+        for (i, (f, ty)) in decl.iter().enumerate() {
+            let v = args.get(i).cloned().unwrap_or(Value::Null);
+            // checked field types are checked here too, as in `Name { f: v }`
+            let v = match ty {
+                Some(t) if self.checked_spec(t).is_some() => self.coerce(t, v, 0).map_err(|e| match e {
+                    Ctrl::Throw(m) => format!("{name}.{f}: {}", m.to_string().trim_start_matches("line 0: ")),
+                    _ => format!("{name}.{f}: bad value"),
+                })?,
+                _ => v,
+            };
+            fields.push((f.clone(), v));
+        }
         Ok(Value::Struct(Rc::new(RefCell::new(StructVal { name: name.into(), fields }))))
     }
 

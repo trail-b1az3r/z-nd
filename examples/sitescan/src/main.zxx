@@ -1,0 +1,350 @@
+// sitescan: fetch the home pages of random websites, politely, and report
+// what they are.
+//
+//   zap run -- [--count 600] [--top 100000] [--jobs 24] [--timeout 15]
+//              [--sites file] [--out sitescan-out]
+//
+// Sites are a random sample of the top `--top` domains of the Tranco list
+// (tranco-list.eu, a research ranking of popular domains), or the domains
+// in `--sites` (one per line). Each site's robots.txt is read first, and a
+// site that disallows "/" for us or for everyone is skipped. Each home page
+// is fetched once (redirects followed, size and time capped) by curl in
+// parallel. The results go to <out>/results.jsonl and <out>/results.csv,
+// with a summary at the end.
+
+import os
+import "html.zxx"
+import "robots.zxx"
+
+const AGENT = "sitescan"
+const USER_AGENT = "sitescan/0.1 (a Zsharpend example; reads robots.txt; one request per site)"
+const TRANCO = "https://tranco-list.eu/top-1m.csv.zip"
+const MAX_BYTES = "5000000"
+
+fn usage() {
+    Printl("usage: zap run -- [--count N] [--top N] [--jobs N] [--timeout SECONDS] [--sites FILE] [--out DIR]")
+    os.exit(2)
+}
+
+fn options() {
+    var o = { count: 600, top: 100000, jobs: 24, timeout: 15, sites: null, out: "sitescan-out" }
+    let a = os.args()
+    var i = 0
+    while i < len(a) {
+        let k = a[i]
+        if k == "-h" or k == "--help" { usage() }
+        if i + 1 >= len(a) or !(k in ["--count", "--top", "--jobs", "--timeout", "--sites", "--out"]) {
+            Printl("sitescan: unknown option ${k}")
+            usage()
+        }
+        let v = a[i + 1]
+        let name = k[2:]
+        if name in ["sites", "out"] {
+            o[name] = v
+        } else {
+            let n = v.try_as(int)
+            if is_err(n) or unwrap(n) < 1 {
+                Printl("sitescan: ${k} needs a positive whole number, not ${v}")
+                usage()
+            }
+            o[name] = unwrap(n)
+        }
+        i += 2
+    }
+    return o
+}
+
+fn say(msg) {
+    os.write(msg + "\n")
+    os.flush()
+}
+
+// A domain as a file name.
+fn safe(domain) {
+    var out = ""
+    for c in lower(domain) {
+        out += "abcdefghijklmnopqrstuvwxyz0123456789.-".contains(c) ? c : "_"
+    }
+    return out
+}
+
+// A domain from a list line ("12,example.com", "https://example.com/x", "example.com").
+fn domain_of(line) {
+    var d = trim(line)
+    if d == "" or d.starts_with("#") { return "" }
+    let comma = index_of(d, ",")
+    if comma >= 0 { d = d[comma + 1:] }
+    for scheme in ["https://", "http://"] {
+        if lower(d).starts_with(scheme) { d = d[len(scheme):] }
+    }
+    let slash = index_of(d, "/")
+    if slash >= 0 { d = d[:slash] }
+    return lower(trim(d))
+}
+
+// The candidate domains: --sites, or the top of the Tranco list.
+fn candidates(o) {
+    var lines = []
+    if o.sites != null {
+        let text = os.read_file(o.sites)
+        if text == null {
+            say("sitescan: can't read ${o.sites}")
+            os.exit(1)
+        }
+        lines = split(text, "\n")
+    } else {
+        let zip = o.out + "/tranco-top-1m.csv.zip"
+        if os.stat(zip) == null {
+            say("Downloading the Tranco top-sites list…")
+            let r = os.run([["curl", "-sSL", "--fail", "-m", "120", "-A", USER_AGENT, "-o", zip, TRANCO]], { capture: true })
+            if r.status != 0 {
+                say("sitescan: couldn't download ${TRANCO} (${trim(r.output)}); pass --sites FILE instead")
+                os.exit(1)
+            }
+        }
+        let r = os.run([["unzip", "-p", zip], ["head", "-n", str(o.top)]], { capture: true })
+        lines = split(r.output, "\n")
+    }
+    var seen = {}
+    var out = []
+    for l in lines {
+        let d = domain_of(l)
+        if d != "" and !(d in seen) {
+            seen[d] = true
+            out.push(d)
+        }
+    }
+    return out
+}
+
+// `count` different items of `xs`, at random.
+fn sample(xs, count) {
+    if count >= len(xs) { return xs }
+    var picked = {}
+    var out = []
+    while len(out) < count {
+        let i = random(0, len(xs) - 1)
+        if !(str(i) in picked) {
+            picked[str(i)] = true
+            out.push(xs[i])
+        }
+    }
+    return out
+}
+
+fn quote_cfg(s) { return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"" }
+
+// Fetch `jobs` = [{url, output}] with one parallel curl; gives a
+// map url → {code, effective, size, time, type, ip, redirects, server, error}.
+fn fetch_all(jobs, o, cfg_path) {
+    var cfg = ""
+    for j in jobs {
+        cfg += "url = " + quote_cfg(j.url) + "\n"
+        cfg += "output = " + quote_cfg(j.output) + "\n"
+    }
+    os.write_file(cfg_path, cfg)
+    let fmt = "%{url}\\t%{http_code}\\t%{url_effective}\\t%{size_download}\\t%{time_total}\\t%{content_type}\\t%{remote_ip}\\t%{num_redirects}\\t%header{server}\\t%{errormsg}\\n"
+    let cmd = ["curl", "-s", "-Z", "--parallel-max", str(o.jobs), "-L", "--max-redirs", "5", "-m", str(o.timeout), "--connect-timeout", "8",
+        "--max-filesize", MAX_BYTES, "--compressed", "-A", USER_AGENT, "-K", cfg_path, "-w", fmt]
+    let r = os.run([cmd], { capture: true, timeout_ms: (o.timeout + 30) * 1000 * (len(jobs) / o.jobs + 1) })
+    var out = {}
+    for line in split(r.output, "\n") {
+        let f = split(line, "\t")
+        if len(f) < 10 { continue }
+        out[f[0]] = { code: int(f[1]), effective: f[2], size: int(f[3]), time: float(f[4]), type: f[5], ip: f[6], redirects: int(f[7]), server: f[8], error: f[9] }
+    }
+    return out
+}
+
+// The text of a downloaded file, whatever its encoding (bad bytes become U+FFFD).
+fn read_text(path) {
+    let t = os.read_file(path)
+    if t != null { return t }
+    let r = os.run([["head", "-c", MAX_BYTES, path]], { capture: true })
+    return r.output
+}
+
+// Which domains' robots.txt keeps us off "/".
+fn robots_pass(domains, o) {
+    let dir = o.out + "/robots"
+    os.mkdir(dir)
+    var jobs = []
+    for d in domains { jobs.push({ url: "https://${d}/robots.txt", output: "${dir}/${safe(d)}.txt" }) }
+    let res = fetch_all(jobs, o, o.out + "/robots.curl")
+    var blocked = {}
+    for d in domains {
+        let r = get(res, "https://${d}/robots.txt", null)
+        if r == null or r.code != 200 or !lower(r.type).starts_with("text/plain") { continue }
+        if !allows_home(read_text("${dir}/${safe(d)}.txt"), AGENT) { blocked[d] = true }
+    }
+    return blocked
+}
+
+fn home_pass(domains, o, scheme) {
+    var jobs = []
+    for d in domains {
+        jobs.push({ url: "${scheme}://${d}/", output: "${o.out}/pages/${safe(d)}.html" })
+    }
+    return fetch_all(jobs, o, o.out + "/pages.curl")
+}
+
+// ── output ──
+
+fn json_str(s) {
+    var out = "\""
+    for c in s {
+        if c == "\"" {
+            out += "\\\""
+        } elif c == "\\" {
+            out += "\\\\"
+        } elif c == "\n" {
+            out += "\\n"
+        } elif c == "\r" {
+            out += "\\r"
+        } elif c == "\t" {
+            out += "\\t"
+        } elif os.ord(c) < 32 {
+            out += format("\\u%04x", os.ord(c))
+        } else {
+            out += c
+        }
+    }
+    return out + "\""
+}
+
+const FIELDS = ["domain", "status", "url", "final_url", "redirects", "title", "description", "lang", "generator", "server", "content_type", "bytes", "links", "seconds", "ip", "error"]
+
+fn json_line(r) {
+    var parts = []
+    for f in FIELDS {
+        let v = r[f]
+        let text = is_string(v) ? json_str(v) : str(v)
+        parts.push(json_str(f) + ":" + text)
+    }
+    return "{" + join(parts, ",") + "}"
+}
+
+fn csv_cell(v) { return "\"" + str(v).replace("\"", "\"\"") + "\"" }
+
+fn top(counts, n) {
+    let ks = sort(keys(counts), |k| -counts[k])
+    return join([k + " " + str(counts[k]) for k in ks[:n]], ", ")
+}
+
+fn Main() {
+    let o = options()
+    let started = os.time_ms()
+    for d in [o.out, o.out + "/pages"] { os.mkdir(d) }
+
+    let pool = candidates(o)
+    if len(pool) == 0 {
+        say("sitescan: no sites to scan")
+        os.exit(1)
+    }
+    let domains = sample(pool, o.count)
+    say("Picked ${len(domains)} random sites out of ${len(pool)}.")
+
+    say("Reading robots.txt…")
+    let blocked = robots_pass(domains, o)
+    let allowed = [d for d in domains if !(d in blocked)]
+    say("${len(blocked)} sites ask robots not to fetch their home page; skipping them.")
+
+    say("Fetching ${len(allowed)} home pages, ${o.jobs} at a time…")
+    var res = home_pass(allowed, o, "https")
+    // sites without working HTTPS: try plain HTTP once
+    let retry = [d for d in allowed if get(res, "https://${d}/", { code: 0 }).code == 0]
+    var via_http = {}
+    if len(retry) > 0 {
+        say("Retrying ${len(retry)} over plain HTTP…")
+        let res2 = home_pass(retry, o, "http")
+        for d in retry {
+            let r = get(res2, "http://${d}/", null)
+            if r != null and r.code != 0 { via_http[d] = r }
+        }
+    }
+
+    var rows = []
+    for d in domains {
+        var row = { domain: d, status: 0, url: "https://${d}/", final_url: "", redirects: 0, title: "", description: "", lang: "", generator: "", server: "",
+            content_type: "", bytes: 0, links: 0, seconds: 0.0, ip: "", error: "" }
+        if d in blocked {
+            row.error = "robots.txt disallows /"
+            rows.push(row)
+            continue
+        }
+        var r = get(res, row.url, null)
+        if d in via_http {
+            r = via_http[d]
+            row.url = "http://${d}/"
+        }
+        if r == null {
+            row.error = "no response"
+            rows.push(row)
+            continue
+        }
+        row.status = r.code
+        row.final_url = r.effective
+        row.redirects = r.redirects
+        row.content_type = r.type
+        row.bytes = r.size
+        row.seconds = r.time
+        row.ip = r.ip
+        row.error = r.error
+        row.server = r.server
+        if r.code >= 200 and r.code < 300 and lower(r.type).contains("html") {
+            let f = page_facts(read_text("${o.out}/pages/${safe(d)}.html"))
+            row.title = f.title
+            row.description = f.description
+            row.lang = f.lang
+            row.generator = f.generator
+            row.links = f.links
+        }
+        rows.push(row)
+    }
+
+    var jsonl = ""
+    var csv = join([csv_cell(f) for f in FIELDS], ",") + "\n"
+    for row in rows {
+        jsonl += json_line(row) + "\n"
+        csv += join([csv_cell(row[f]) for f in FIELDS], ",") + "\n"
+    }
+    os.write_file(o.out + "/results.jsonl", jsonl)
+    os.write_file(o.out + "/results.csv", csv)
+
+    // summary
+    var classes = { "2xx": 0, "3xx": 0, "4xx": 0, "5xx": 0, "no answer": 0, "skipped (robots.txt)": 0 }
+    var servers = {}
+    var langs = {}
+    var times = []
+    var bytes = 0
+    for row in rows {
+        if row.error == "robots.txt disallows /" {
+            classes["skipped (robots.txt)"] += 1
+            continue
+        }
+        if row.status == 0 {
+            classes["no answer"] += 1
+            continue
+        }
+        let cls = row.status >= 200 and row.status < 600 ? "${row.status / 100}xx" : "no answer"
+        classes[cls] += 1
+        times.push(row.seconds)
+        bytes += row.bytes
+        if row.server != "" {
+            let s = lower(split(row.server, "/")[0])
+            servers[s] = get(servers, s, 0) + 1
+        }
+        if row.lang != "" {
+            let l = split(row.lang, "-")[0]
+            langs[l] = get(langs, l, 0) + 1
+        }
+    }
+    let ts = sort(times)
+    say("")
+    say("Scanned ${len(rows)} sites in ${(os.time_ms() - started) / 1000} s.")
+    say("  " + join([k + ": " + str(classes[k]) for k in ["2xx", "3xx", "4xx", "5xx", "no answer", "skipped (robots.txt)"]], ", "))
+    if len(ts) > 0 { say("  median response ${round(ts[len(ts) / 2] * 1000)} ms, " + format("%.1f", bytes / 1000000.0) + " MB downloaded") }
+    say("  servers: " + top(servers, 6))
+    say("  languages: " + top(langs, 8))
+    say("Results: ${o.out}/results.jsonl and ${o.out}/results.csv")
+}
