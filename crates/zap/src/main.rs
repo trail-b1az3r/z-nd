@@ -18,6 +18,7 @@ USAGE
   zap check                  check the package and its dependencies
   zap test                   run tests/*.zxx (compares with tests/<name>.expected when present)
   zap add <name> <folder>    depend on a local package
+  zap add <name>[@<req>]     depend on a registry package (default: ^ the newest)
   zap remove <name>          drop a dependency
   zap install                resolve dependencies and check them against zap.lock
   zap install <folder>       install a package for every project (~/.zsharpend/modules)
@@ -25,10 +26,16 @@ USAGE
   zap update                 re-resolve dependencies and rewrite zap.lock
   zap list [--installed]     the package's dependencies, or the installed packages
   zap info [name]            about this package, a dependency or an installed package
-  zap search <words>         look through the installed packages
+  zap search <words>         look through the registry and the installed packages
+  zap publish                check the package and publish this version to the registry
+  zap yank <name>@<version> [--undo]
+                             hide a published version from new resolutions
   zap clean                  delete build/
   zap templates              the package templates
   zap version
+
+Registry commands take --registry <folder>; otherwise $ZAP_REGISTRY, else
+~/.zsharpend/registry. A registry is a folder (shared, synced or a git checkout).
 
 Programs import dependencies by name: `import geometry`.";
 
@@ -245,9 +252,41 @@ fn execute(args: &[String]) -> Result<ExitCode, String> {
         }
         "test" => return test(seed),
         "add" => {
-            let (Some(name), Some(folder)) = (pos.first(), pos.get(1)) else { return Err("usage: zap add <name> <folder>".into()) };
+            let Some(spec) = pos.first() else { return Err("usage: zap add <name> <folder>, or zap add <name>[@<version requirement>]".into()) };
             let dir = package_dir()?;
             let mut m = Manifest::read(&dir)?;
+            let Some(folder) = pos.get(1) else {
+                // from a registry
+                let (name, req) = match spec.split_once('@') {
+                    Some((n, r)) => (n.to_string(), Some(r.to_string())),
+                    None => (spec.clone(), None),
+                };
+                if m.dependencies.contains_key(name.as_str()) {
+                    return Err(format!("{name} is already a dependency (zap remove {name} first to change it)"));
+                }
+                let given = flag(rest, "--registry");
+                let reg = registry::Registry::locate(given.as_deref(), &dir)?;
+                let req = match req {
+                    Some(r) => r,
+                    None => {
+                        let newest = reg.select(&name, &registry::Req::parse("*")?, None)?;
+                        format!("^{}", newest.version)
+                    }
+                };
+                registry::Req::parse(&req)?;
+                let dep = match given {
+                    Some(r) => Dependency::Registry { version: req.clone(), registry: Some(r) },
+                    None => Dependency::Path(req.clone()),
+                };
+                m.dependencies.insert(name.clone(), dep);
+                m.validate()?;
+                let deps = resolve(&dir, &m)?;
+                m.write(&dir)?;
+                lock_for(&dir, &deps)?.write(&dir)?;
+                println!("Added {name} {req} (using {}; {} packages in zap.lock).", deps[name.as_str()].version, deps.len());
+                return Ok(ExitCode::SUCCESS);
+            };
+            let name = spec;
             if m.dependencies.contains_key(name.as_str()) {
                 return Err(format!("{name} is already a dependency (zap remove {name} first to change it)"));
             }
@@ -305,7 +344,8 @@ fn execute(args: &[String]) -> Result<ExitCode, String> {
         "update" => {
             let dir = package_dir()?;
             let m = Manifest::read(&dir)?;
-            let deps = resolve(&dir, &m)?;
+            // newest matching registry versions, not the locked ones
+            let deps = resolve_with(&dir, &m, None)?;
             let fresh = lock_for(&dir, &deps)?;
             let old = Lockfile::read(&dir)?;
             fresh.write(&dir)?;
@@ -338,7 +378,8 @@ fn execute(args: &[String]) -> Result<ExitCode, String> {
             let root = std::fs::canonicalize(&l.dir).map_err(|e| e.to_string())?;
             for r in l.deps.values() {
                 let direct = if l.manifest.dependencies.contains_key(&r.name) { "" } else { " (through another package)" };
-                println!("  {} {}  {}{direct}", r.name, r.version, relative_to(&r.dir, &root));
+                let from = if r.source == "registry" { "registry".to_string() } else { relative_to(&r.dir, &root) };
+                println!("  {} {}  {from}{direct}", r.name, r.version);
             }
         }
         "info" => return info(pos.first()),
@@ -347,18 +388,25 @@ fn execute(args: &[String]) -> Result<ExitCode, String> {
             if words.is_empty() {
                 return Err("usage: zap search <words>".into());
             }
-            let hits: Vec<_> = whetstone::installed()
-                .into_iter()
-                .filter(|m| {
-                    let hay = format!("{} {}", m.name, m.description).to_lowercase();
-                    words.iter().all(|w| hay.contains(w))
-                })
-                .collect();
-            if hits.is_empty() {
-                println!("No installed package matches. (There's no online registry yet: share packages as folders or git repositories.)");
+            let matches = |name: &str, desc: &str| {
+                let hay = format!("{name} {desc}").to_lowercase();
+                words.iter().all(|w| hay.contains(w))
+            };
+            let reg = registry::Registry::locate(flag(rest, "--registry").as_deref(), &here())?;
+            let mut any = false;
+            for e in reg.all()? {
+                let Some(latest) = e.versions.iter().rev().find(|r| !r.yanked) else { continue };
+                if matches(&e.name, &latest.description) {
+                    any = true;
+                    println!("{} {}  {}", e.name, latest.version, latest.description);
+                }
             }
-            for m in hits {
-                println!("{} {}  {}", m.name, m.version, m.description);
+            for m in whetstone::installed().into_iter().filter(|m| matches(&m.name, &m.description)) {
+                any = true;
+                println!("{} {} (installed)  {}", m.name, m.version, m.description);
+            }
+            if !any {
+                println!("Nothing in {} or the installed packages matches.", reg.root.display());
             }
         }
         "clean" => {
@@ -371,7 +419,24 @@ fn execute(args: &[String]) -> Result<ExitCode, String> {
                 println!("Nothing to clean.");
             }
         }
-        "publish" => return Err("there's no package registry yet; share the folder or a git repository, and others `zap add` it".into()),
+        "publish" => {
+            let l = load()?;
+            let b = compile(&l, None)?;
+            if !b.ok() {
+                return Err(format!("not publishing {} {}: {}", l.manifest.name, l.manifest.version, counts(&b)));
+            }
+            let reg = registry::Registry::locate(flag(rest, "--registry").as_deref(), &here())?;
+            let r = reg.publish(&l.dir)?;
+            println!("Published {} {} to {} ({}).", l.manifest.name, r.version, reg.root.display(), r.hash);
+        }
+        "yank" => {
+            let spec = pos.first().ok_or("usage: zap yank <name>@<version> [--undo]")?;
+            let (name, version) = spec.split_once('@').ok_or("usage: zap yank <name>@<version> [--undo]")?;
+            let undo = rest.iter().any(|a| a == "--undo");
+            let reg = registry::Registry::locate(flag(rest, "--registry").as_deref(), &here())?;
+            reg.yank(name, version, !undo)?;
+            println!("{} {name} {version}.", if undo { "Restored" } else { "Yanked" });
+        }
         other => return Err(format!("there's no command {other} (zap help lists them)")),
     }
     Ok(ExitCode::SUCCESS)
@@ -539,14 +604,23 @@ fn info(name: Option<&String>) -> Result<ExitCode, String> {
         Some(n) => {
             if let Ok(l) = load() {
                 if let Some(r) = l.deps.get(n.as_str()) {
-                    println!("{} {}", r.name, r.version);
+                    println!("{} {}{}", r.name, r.version, if r.source == "registry" { " (registry)" } else { "" });
                     println!("folder:       {}", r.dir.display());
                     println!("hash:         {}", r.hash);
                     println!("dependencies: {}", if r.dependencies.is_empty() { "none".into() } else { r.dependencies.join(", ") });
                     return Ok(ExitCode::SUCCESS);
                 }
             }
-            let m = whetstone::installed().into_iter().find(|m| &m.name == n).ok_or(format!("{n} isn't a dependency here or an installed package"))?;
+            let Some(m) = whetstone::installed().into_iter().find(|m| &m.name == n) else {
+                let reg = registry::Registry::locate(None, &here())?;
+                let e = reg.entry(n)?.ok_or(format!("{n} isn't a dependency here, an installed package or in {}", reg.root.display()))?;
+                println!("{} (registry {})", e.name, reg.root.display());
+                for r in e.versions.iter().rev() {
+                    let deps = if r.dependencies.is_empty() { String::new() } else { format!("  needs {}", r.dependencies.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", ")) };
+                    println!("  {}{}  {}{deps}", r.version, if r.yanked { " (yanked)" } else { "" }, r.description);
+                }
+                return Ok(ExitCode::SUCCESS);
+            };
             println!("{} {} ({}, installed)", m.name, m.version, m.kind);
             if !m.description.is_empty() {
                 println!("{}", m.description);

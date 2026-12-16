@@ -14,14 +14,18 @@
 //! }
 //! ```
 //!
-//! Dependencies are local folders for now (each one a ZAP package, or a
-//! Whetstone module with a `module.wtf`), resolved with their own
-//! dependencies, checked for cycles and name clashes, and recorded with a
-//! SHA-256 of their files in `zap.lock`. Programs `import geometry` as
+//! A dependency is a local folder (a ZAP package, or a Whetstone module
+//! with a `module.wtf`) or a version requirement (`"^1.2"`) served by a
+//! [registry](registry). Dependencies are resolved with their own
+//! dependencies, checked for cycles, name clashes and conflicting
+//! versions, and recorded with a SHA-256 of their files in `zap.lock`. Programs `import geometry` as
 //! they would an installed module. ZAP runs programs itself, through the
 //! Whetstone library, so nothing else has to be installed.
 
+pub mod registry;
 pub mod sha256;
+
+use registry::{Registry, Req};
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,19 +58,37 @@ pub struct Manifest {
     pub dependencies: BTreeMap<String, Dependency>,
 }
 
-/// A dependency: a folder path (relative to the package that names it),
-/// written as a string or as `{ "path": "..." }`.
+/// A dependency, written as a string — a folder path (relative to the
+/// package that names it) or a version requirement (`"^1.2"`) — or as
+/// `{ "path": "..." }` or `{ "version": "^1.2", "registry": "..." }`.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(untagged)]
 pub enum Dependency {
     Path(String),
-    Table { path: String },
+    Table {
+        path: String,
+    },
+    Registry {
+        version: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        registry: Option<String>,
+    },
+}
+
+/// Where a dependency comes from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Source<'a> {
+    Path(&'a str),
+    /// A version requirement, from `registry` (or the default registry).
+    Registry { req: &'a str, registry: Option<&'a str> },
 }
 
 impl Dependency {
-    pub fn path(&self) -> &str {
+    pub fn source(&self) -> Source<'_> {
         match self {
-            Dependency::Path(p) | Dependency::Table { path: p } => p,
+            Dependency::Path(s) if registry::is_version_req(s) => Source::Registry { req: s, registry: None },
+            Dependency::Path(p) | Dependency::Table { path: p } => Source::Path(p),
+            Dependency::Registry { version, registry } => Source::Registry { req: version, registry: registry.as_deref() },
         }
     }
 }
@@ -103,7 +125,7 @@ fn valid_version(v: &str) -> bool {
     parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }
 
-fn safe_relative(p: &str) -> bool {
+pub(crate) fn safe_relative(p: &str) -> bool {
     !p.is_empty() && !p.starts_with('/') && !p.split(['/', '\\']).any(|x| x == "..")
 }
 
@@ -143,9 +165,7 @@ impl Manifest {
             if n == &self.name {
                 return Err(format!("{n} can't depend on itself"));
             }
-            if d.path().trim().is_empty() {
-                return Err(format!("dependency {n} has no path"));
-            }
+            registry::check_dependency(n, d)?;
         }
         Ok(())
     }
@@ -192,6 +212,10 @@ pub struct Locked {
     pub hash: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<String>,
+    /// `"registry"` for a package from a registry (its `path` is empty:
+    /// the hash identifies it); empty for a folder.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
@@ -246,7 +270,7 @@ pub fn hash_dir(dir: &Path) -> Result<String, String> {
     Ok(format!("sha256:{}", h.hex()))
 }
 
-fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
+pub(crate) fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
     for e in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
         let e = e.map_err(|e| e.to_string())?;
         let name = e.file_name().to_string_lossy().to_string();
@@ -275,29 +299,103 @@ pub struct Resolved {
     pub dir: PathBuf,
     pub hash: String,
     pub dependencies: Vec<String>,
+    /// `"registry"`, or empty for a folder.
+    pub source: String,
 }
 
-/// Every package the project needs, its own dependencies included, by name.
+/// Every package the project needs, its own dependencies included, by
+/// name. Registry packages keep the versions in the project's `zap.lock`
+/// while those still match.
 pub fn resolve(project_dir: &Path, m: &Manifest) -> Result<BTreeMap<String, Resolved>, String> {
+    let lock = Lockfile::read(project_dir).ok().flatten();
+    resolve_with(project_dir, m, lock.as_ref())
+}
+
+/// [`resolve`], preferring the registry versions in `lock` (none: the
+/// newest that match, as `zap update` does).
+pub fn resolve_with(project_dir: &Path, m: &Manifest, lock: Option<&Lockfile>) -> Result<BTreeMap<String, Resolved>, String> {
     let mut found = BTreeMap::new();
     let mut chain = vec![m.name.clone()];
     let root = canonical(project_dir)?;
+    let mut cx = Cx { locked: BTreeMap::new(), wanted: BTreeMap::new() };
+    for p in lock.map(|l| l.packages.as_slice()).unwrap_or_default() {
+        if p.source == "registry" {
+            cx.locked.insert(p.name.clone(), p.version.clone());
+        }
+    }
     for (n, d) in &m.dependencies {
-        visit(&root, n, d, &root, &mut chain, &mut found)?;
+        let want = Want::from_dependency(d, &root)?;
+        visit(&root, n, want, &mut chain, &mut found, &mut cx)?;
     }
     Ok(found)
+}
+
+/// What a package asks for: a folder, or a version from a registry.
+enum Want {
+    Path(PathBuf, String),
+    Registry(Req, PathBuf),
+}
+
+impl Want {
+    fn from_dependency(d: &Dependency, from_dir: &Path) -> Result<Want, String> {
+        Ok(match d.source() {
+            Source::Path(p) => Want::Path(from_dir.join(p), p.to_string()),
+            Source::Registry { req, registry } => Want::Registry(Req::parse(req)?, Registry::locate(registry, from_dir)?.root),
+        })
+    }
+}
+
+struct Cx {
+    /// registry versions in zap.lock
+    locked: BTreeMap<String, String>,
+    /// who asked for each registry package, and for what (for conflicts)
+    wanted: BTreeMap<String, Vec<String>>,
 }
 
 fn canonical(p: &Path) -> Result<PathBuf, String> {
     std::fs::canonicalize(p).map_err(|e| format!("{}: {e}", p.display()))
 }
 
-fn visit(project: &Path, name: &str, dep: &Dependency, from_dir: &Path, chain: &mut Vec<String>, found: &mut BTreeMap<String, Resolved>) -> Result<(), String> {
-    let dir = canonical(&from_dir.join(dep.path())).map_err(|_| format!("{}: dependency {name}: there's no folder {}", chain.join(" → "), dep.path()))?;
+fn visit(project: &Path, name: &str, want: Want, chain: &mut Vec<String>, found: &mut BTreeMap<String, Resolved>, cx: &mut Cx) -> Result<(), String> {
     if chain.iter().any(|c| c == name) {
         chain.push(name.to_string());
         return Err(format!("dependency cycle: {}", chain.join(" → ")));
     }
+    let (req, reg_root) = match want {
+        Want::Path(path, written) => return visit_folder(project, name, &path, &written, chain, found, cx),
+        Want::Registry(req, root) => (req, root),
+    };
+    let asker = format!("{} wants {req}", chain.last().cloned().unwrap_or_default());
+    if let Some(r) = found.get(name) {
+        if r.source != "registry" {
+            return Err(format!("two different packages are called {name}: the folder {} and the registry's", r.dir.display()));
+        }
+        let ok = registry::Version::parse(&r.version).is_ok_and(|v| req.matches(&v));
+        cx.wanted.entry(name.to_string()).or_default().push(asker.clone());
+        if !ok {
+            return Err(format!("conflicting versions of {name}: {} chose {}, but {asker}", cx.wanted[name].join(", "), r.version));
+        }
+        return Ok(());
+    }
+    cx.wanted.entry(name.to_string()).or_default().push(asker);
+    let reg = Registry { root: reg_root.clone() };
+    let release = reg.select(name, &req, cx.locked.get(name).map(String::as_str)).map_err(|e| format!("{}: {e}", chain.join(" → ")))?;
+    let dir = reg.fetch(name, &release.version, &release.hash)?;
+    found.insert(
+        name.to_string(),
+        Resolved { name: name.into(), version: release.version.clone(), dir, hash: release.hash.clone(), dependencies: release.dependencies.keys().cloned().collect(), source: "registry".into() },
+    );
+    chain.push(name.to_string());
+    for (n, r) in &release.dependencies {
+        let req = Req::parse(r).map_err(|e| format!("{name} {}: dependency {n}: {e}", release.version))?;
+        visit(project, n, Want::Registry(req, reg_root.clone()), chain, found, cx)?;
+    }
+    chain.pop();
+    Ok(())
+}
+
+fn visit_folder(project: &Path, name: &str, path: &Path, written: &str, chain: &mut Vec<String>, found: &mut BTreeMap<String, Resolved>, cx: &mut Cx) -> Result<(), String> {
+    let dir = canonical(path).map_err(|_| format!("{}: dependency {name}: there's no folder {written}", chain.join(" → ")))?;
     if dir == project {
         return Err(format!("{}: dependency {name} points back at the project itself", chain.join(" → ")));
     }
@@ -317,11 +415,12 @@ fn visit(project: &Path, name: &str, dep: &Dependency, from_dir: &Path, chain: &
     let hash = hash_dir(&dir)?;
     found.insert(
         name.to_string(),
-        Resolved { name: name.into(), version: info.version.clone(), dir: dir.clone(), hash, dependencies: info.dependencies.keys().cloned().collect() },
+        Resolved { name: name.into(), version: info.version.clone(), dir: dir.clone(), hash, dependencies: info.dependencies.keys().cloned().collect(), source: String::new() },
     );
     chain.push(name.to_string());
     for (n, d) in &info.dependencies {
-        visit(project, n, d, &dir, chain, found)?;
+        let want = Want::from_dependency(d, &dir)?;
+        visit(project, n, want, chain, found, cx)?;
     }
     chain.pop();
     Ok(())
@@ -353,7 +452,16 @@ pub fn lock_for(project_dir: &Path, deps: &BTreeMap<String, Resolved>) -> Result
         lockfile: LOCK_FORMAT,
         packages: deps
             .values()
-            .map(|r| Locked { name: r.name.clone(), version: r.version.clone(), path: display_path(&root, &r.dir), hash: r.hash.clone(), dependencies: r.dependencies.clone() })
+            .map(|r| Locked {
+                name: r.name.clone(),
+                version: r.version.clone(),
+                // a registry package is identified by its version and hash,
+                // not by where this machine keeps it
+                path: if r.source == "registry" { String::new() } else { display_path(&root, &r.dir) },
+                hash: r.hash.clone(),
+                dependencies: r.dependencies.clone(),
+                source: r.source.clone(),
+            })
             .collect(),
     })
 }
@@ -494,7 +602,7 @@ mod tests {
     #[test]
     fn dependency_forms() {
         let m = Manifest::parse(r#"{"name":"a","dependencies":{"b":"../b","c":{"path":"../c"}}}"#, "zap.json").unwrap();
-        assert_eq!(m.dependencies["b"].path(), "../b");
-        assert_eq!(m.dependencies["c"].path(), "../c");
+        assert_eq!(m.dependencies["b"].source(), Source::Path("../b"));
+        assert_eq!(m.dependencies["c"].source(), Source::Path("../c"));
     }
 }
