@@ -272,6 +272,22 @@ fn Main() {
 }
 "#,
     r#"
+struct Item { name: text, price: float }
+xs_global: list<int> = [1]
+fn touch_global() { xs_global[0] = "g" }
+fn Main() {
+    xs: list<int> = [1, 2, 3]
+    m: map<text, int> = { a: 1 }
+    xs[1] += 1
+    m.b = 2
+    it := Item { name: "tea", price: 1 }
+    Printl(xs, m, it)
+    for t in [fn() { xs[0] = "x" }, fn() { m.d = "y" }, fn() { xs[0:1] = ["z"] }, fn() { it.name = 5 }, fn() { Item(5, 1) }, fn() { touch_global() }] {
+        try { t() } catch e { Printl(e) }
+    }
+}
+"#,
+    r#"
 fn find(xs, want) {
     for i, x in xs {
         let r = match x == want {

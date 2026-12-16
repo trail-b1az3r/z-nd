@@ -74,6 +74,9 @@ enum Op {
     /// (or, with `push`, on the stack).
     TryStart { handler: usize, slot: Option<usize>, push: bool },
     TryEnd,
+    /// The value on top is going into an element of the named variable:
+    /// check it against the type that variable kept.
+    CheckElem(usize, usize),
     // ── scoped mode ──
     /// Enter / leave a block's scope.
     PushScope,
@@ -191,6 +194,17 @@ impl Compiler {
 
     fn here(&self) -> usize {
         self.ops.len()
+    }
+
+    /// Assigning into an element of a variable that isn't a slot local
+    /// (only those can have kept a type): check the element.
+    fn check_elem(&mut self, target: &Expr, line: usize) {
+        if let Expr::Var(n, _) = target {
+            if self.local(n).is_none() {
+                let i = self.name(n);
+                self.ops.push(Op::CheckElem(i, line));
+            }
+        }
     }
 
     /// A new variable holding the value on the stack.
@@ -345,6 +359,7 @@ impl Compiler {
                         } else {
                             self.expr(value)?;
                         }
+                        self.check_elem(o, *line);
                         self.ops.push(Op::SetIndex(*line));
                     }
                     Expr::Field(o, f, false) => {
@@ -358,6 +373,7 @@ impl Compiler {
                         } else {
                             self.expr(value)?;
                         }
+                        self.check_elem(o, *line);
                         let n = self.name(f);
                         self.ops.push(Op::SetField(n, *line));
                     }
@@ -1014,6 +1030,11 @@ fn step(it: &mut Interp, code: &Code, pc: &mut usize, slots: &mut [Value], stack
         Op::TryStart { handler, slot, push } => handlers.push(Handler { target: *handler, slot: *slot, push: *push, stack: stack.len(), iters: iters.len(), envs: envs.len() }),
         Op::TryEnd => {
             handlers.pop();
+        }
+        Op::CheckElem(n, line) => {
+            let v = pop(stack);
+            let v = it.check_element(&code.names[*n], outer, v, false, *line)?;
+            stack.push(v);
         }
         Op::PushScope => envs.push(new_scope(Some(outer.clone()))),
         Op::PopScope => {
