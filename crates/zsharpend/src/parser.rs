@@ -606,6 +606,9 @@ impl Parser {
 
     fn stmt(&mut self) -> R<Stmt> {
         let line = self.line();
+        if self.at_cng() {
+            return self.cng(line);
+        }
         let global = self.eat_kw("global");
         if self.at_kw("let") || self.at_kw("const") || self.at_kw("var") {
             let constant = self.at_kw("const");
@@ -1007,7 +1010,8 @@ impl Parser {
     }
     fn power(&mut self, ns: bool) -> R<Expr> {
         let base = self.unary(ns)?;
-        if self.eat_op("**") {
+        // `^` is a power too, as in maths: `x^2`
+        if self.eat_op("**") || self.eat_op("^") {
             self.skip_nl();
             let exp = self.power(ns)?;
             return Ok(Expr::Binary("**", Box::new(base), Box::new(exp)));
@@ -1179,8 +1183,116 @@ impl Parser {
         matches!(self.peek_at(n), Tok::Op("}")) || (matches!(self.peek_at(n), Tok::Ident(_)) && matches!(self.peek_at(n + 1), Tok::Op(":")))
     }
 
+    /// After `~~~`: `~~~(value)` / `~~~(value, digits)` rounds;
+    /// `~~~-D:R:min,max` is a random value with at most D decimals, made by
+    /// rule R (1: anywhere from min to max). `~~~:R:min,max` gives whole numbers.
+    fn tilde(&mut self, line: usize) -> R<Expr> {
+        let call = |name: &str, args: Vec<Expr>| Expr::Call(Box::new(Expr::Var(name.into(), line)), args, line);
+        if self.eat_op("(") {
+            let args = self.args(")")?;
+            if args.is_empty() || args.len() > 2 {
+                return Err(format!("line {line}: `~~~(value)` rounds one value (or `~~~(value, digits)`)"));
+            }
+            return Ok(call("round", args));
+        }
+        let decimals = if self.eat_op("-") {
+            match self.next() {
+                Tok::Int(d) => d,
+                _ => return Err(format!("line {line}: `~~~-` wants a number of decimals, like `~~~-2:1:-500,750`")),
+            }
+        } else if self.at_op(":") {
+            0
+        } else {
+            return Err(format!("line {line}: `~~~` is `~~~(value)` to round, or `~~~-decimals:rule:min,max` for a random value"));
+        };
+        self.expect_op(":")?;
+        let rule = match self.next() {
+            Tok::Int(r) => r,
+            _ => return Err(format!("line {line}: `~~~-{decimals}:` wants a rule number, like `~~~-{decimals}:1:min,max`")),
+        };
+        self.expect_op(":")?;
+        let lo = self.unary(true)?;
+        self.expect_op(",")?;
+        let hi = self.unary(true)?;
+        Ok(call("rand_value", vec![Expr::Int(decimals), Expr::Int(rule), lo, hi]))
+    }
+
+    /// `cng(watched) [x: ~~~, y = x^2]`: when `watched` changes (or, for a
+    /// bool, while it's true), run the assignments; `name: ~~~` keeps `name`
+    /// at its last value. Becomes `if cng_changed(site, watched) { … }`.
+    fn cng(&mut self, line: usize) -> R<Stmt> {
+        let col = self.toks[self.pos].col;
+        self.next(); // cng
+        self.expect_op("(")?;
+        self.skip_nl();
+        let watched = self.expr(false)?;
+        self.skip_nl();
+        self.expect_op(")")?;
+        self.expect_op("[")?;
+        let mut body = vec![];
+        let mut names = vec![];
+        loop {
+            self.skip_nl();
+            if self.eat_op("]") {
+                break;
+            }
+            let at = self.line();
+            let name = self.ident()?;
+            names.push(name.clone());
+            if self.eat_op(":") {
+                if !self.eat_op("~~~") {
+                    return Err(format!("line {at}: in `cng`, `{name}:` is followed by `~~~` (keep its last value); use `{name} = value` to change it"));
+                }
+                // keep: nothing to do, but the name has to exist
+                body.push(Stmt::Expr(Expr::Var(name, at), at));
+            } else {
+                self.expect_op("=")?;
+                self.skip_nl();
+                let value = self.expr(false)?;
+                body.push(Stmt::Assign { target: Expr::Var(name, at), op: "=", value, line: at });
+            }
+            self.skip_nl();
+            if !self.eat_op(",") {
+                self.skip_nl();
+                self.expect_op("]")?;
+                break;
+            }
+        }
+        self.end_stmt()?;
+        // which `cng` this is: where it stands and what it sets
+        let site = Expr::Str(vec![StrSeg::Lit(format!("{line}:{col}:{}", names.join(",")))]);
+        let cond = Expr::Call(Box::new(Expr::Var("cng_changed".into(), line)), vec![site, watched], line);
+        Ok(Stmt::If { cond, then: body, els: None, line })
+    }
+
+    /// Is this `cng(…) [` (and not a call to a function called `cng`)?
+    fn at_cng(&self) -> bool {
+        if !self.at_kw("cng") || self.peek_at(1) != &Tok::Op("(") {
+            return false;
+        }
+        let mut depth = 0;
+        let mut k = 1;
+        loop {
+            match self.peek_at(k) {
+                Tok::Op("(") => depth += 1,
+                Tok::Op(")") => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return self.peek_at(k + 1) == &Tok::Op("[");
+                    }
+                }
+                Tok::Eof => return false,
+                _ => {}
+            }
+            k += 1;
+        }
+    }
+
     fn primary(&mut self, ns: bool) -> R<Expr> {
         let line = self.line();
+        if self.eat_op("~~~") {
+            return self.tilde(line);
+        }
         match self.peek().clone() {
             Tok::Int(i) => {
                 self.next();

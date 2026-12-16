@@ -45,6 +45,7 @@ char
 chars
 chr
 clamp
+cng_changed
 contains
 cos
 dynamic
@@ -94,6 +95,7 @@ print
 printf
 println
 push
+rand_value
 random
 range
 reduce

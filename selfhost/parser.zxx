@@ -559,6 +559,7 @@ fn names_list(p) {
 
 fn stmt(p) {
     let line = tline(p)
+    if at_cng(p) { return cng(p, line) }
     let is_global = eat_kw(p, "global")
     if at_kw(p, "let") or at_kw(p, "const") or at_kw(p, "var") {
         let constant = at_kw(p, "const")
@@ -898,7 +899,8 @@ fn multiplicative(p, ns) {
 }
 fn power(p, ns) {
     let base = unary(p, ns)
-    if eat_op(p, "**") {
+    // `^` is a power too, as in maths: `x^2`
+    if eat_op(p, "**") or eat_op(p, "^") {
         skip_nl(p)
         let ex = power(p, ns)
         return { k: "binary", op: "**", a: base, b: ex }
@@ -1061,8 +1063,93 @@ fn lambda_node(params, ret, body, line) {
     return { k: "lambda", f: { name: "lambda", params: params, ret: ret, body: body, line: line } }
 }
 
+// After `~~~`: `~~~(value)` rounds; `~~~-D:R:min,max` is a random value.
+fn tilde(p, line) {
+    if eat_op(p, "(") {
+        let a = args(p, ")")
+        if len(a) == 0 or len(a) > 2 { throw "line ${line}: `~~~(value)` rounds one value (or `~~~(value, digits)`)" }
+        return call_node(var_node("round", line), a, line)
+    }
+    var decimals = 0
+    if eat_op(p, "-") {
+        let t = advance(p)
+        if t.kind != "int" { throw "line ${line}: `~~~-` wants a number of decimals, like `~~~-2:1:-500,750`" }
+        decimals = t.value
+    } elif !at_op(p, ":") {
+        throw "line ${line}: `~~~` is `~~~(value)` to round, or `~~~-decimals:rule:min,max` for a random value"
+    }
+    expect_op(p, ":")
+    let r = advance(p)
+    if r.kind != "int" { throw "line ${line}: `~~~-${decimals}:` wants a rule number, like `~~~-${decimals}:1:min,max`" }
+    expect_op(p, ":")
+    let lo = unary(p, true)
+    expect_op(p, ",")
+    let hi = unary(p, true)
+    return call_node(var_node("rand_value", line), [{ k: "int", v: decimals }, { k: "int", v: r.value }, lo, hi], line)
+}
+
+// Is this `cng(…) [` (and not a call to a function called `cng`)?
+fn at_cng(p) {
+    if !at_kw(p, "cng") or !is_op(peek_at(p, 1), "(") { return false }
+    var depth = 0
+    var k = 1
+    loop {
+        let t = peek_at(p, k)
+        if is_op(t, "(") {
+            depth += 1
+        } elif is_op(t, ")") {
+            depth -= 1
+            if depth == 0 { return is_op(peek_at(p, k + 1), "[") }
+        } elif is_eof(t) {
+            return false
+        }
+        k += 1
+    }
+}
+
+// `cng(watched) [x: ~~~, y = x^2]` becomes `if cng_changed(site, watched) { … }`.
+fn cng(p, line) {
+    let col = peek(p).col
+    advance(p)
+    expect_op(p, "(")
+    skip_nl(p)
+    let watched = expr(p, false)
+    skip_nl(p)
+    expect_op(p, ")")
+    expect_op(p, "[")
+    var body = []
+    var names = []
+    loop {
+        skip_nl(p)
+        if eat_op(p, "]") { break }
+        let at = tline(p)
+        let name = ident(p)
+        names.push(name)
+        if eat_op(p, ":") {
+            if !eat_op(p, "~~~") { throw "line ${at}: in `cng`, `${name}:` is followed by `~~~` (keep its last value); use `${name} = value` to change it" }
+            body.push({ k: "expr", e: var_node(name, at), line: at })
+        } else {
+            expect_op(p, "=")
+            skip_nl(p)
+            let value = expr(p, false)
+            body.push({ k: "assign", target: var_node(name, at), op: "=", value: value, line: at })
+        }
+        skip_nl(p)
+        if !eat_op(p, ",") {
+            skip_nl(p)
+            expect_op(p, "]")
+            break
+        }
+    }
+    end_stmt(p)
+    let site = { k: "str", segs: [{ lit: "${line}:${col}:" + join(names, ",") }] }
+    let cond = call_node(var_node("cng_changed", line), [site, watched], line)
+    return { k: "if", cond: cond, then_body: body, else_body: null, line: line }
+}
+
 fn primary(p, ns) {
     let line = tline(p)
+    if eat_op(p, "~~~") { return tilde(p, line) }
     let t = peek(p)
     let k = t.kind
     if k == "int" or k == "float" or k == "color" {

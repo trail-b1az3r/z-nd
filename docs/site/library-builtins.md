@@ -184,8 +184,16 @@ Rounded down, as an int.
 Rounded up, as an int.
 :::
 
-::: function round(x)
-Rounded to the nearest, as an int.
+::: function round(x, digits=None)
+Rounded to the nearest, as an int; with `digits`, a float with that many decimals. `~~~(x)` is the same.
+:::
+
+::: function rand_value(decimals, rule, min, max)
+A random value with at most `decimals` decimals (an int when it's 0). Rule `1` picks anywhere from `min` to `max`, both included. `~~~-2:1:-500,750` is `rand_value(2, 1, -500, 750)`.
+:::
+
+::: function cng_changed(site, value)
+What a `cng(value) […]` statement uses: true when `value` is a true bool, or isn't what it was the last time this site asked.
 :::
 
 ::: function sqrt(x)

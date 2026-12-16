@@ -16,11 +16,25 @@ From loosest to tightest:
 | `..`, `..=` | ranges |
 | `+`, `-` | add (joins strings and lists), subtract |
 | `*`, `/`, `%`, `@` | multiply (repeats strings), divide, remainder, matrix multiply (arrays) |
-| `**` | power (right to left) |
+| `**`, `^` | power (right to left): `x ** 2` and `x^2` are the same |
 | `-x`, `not x`, `!x` | negate |
 | `f(…)`, `a[…]`, `a.b`, `a?.b`, `x?`, `E::V` | call, subscript, field, optional field, try, enum variant |
 
 Dividing two integers gives an integer, rounded down. Host objects such as `nd` arrays define their own operators.
+
+## Rounding and random values: `~~~`
+
+`~~~(value)` rounds to the nearest whole number, and `~~~(value, digits)` keeps that many decimals.
+
+`~~~-D:R:min,max` is a random value with at most `D` decimals, made by rule `R`. Rule `1` picks anywhere from `min` to `max`, both included. Leave out `-D` for whole numbers: `~~~:1:1,6` rolls a die.
+
+```zxx run
+fn Main() {
+    Printl(~~~(2.6), ~~~(3.14159, 2))
+    let new_var = ~~~-2:1:-500,750
+    Printl(new_var >= -500 and new_var <= 750)
+}
+```
 
 ## Calls
 

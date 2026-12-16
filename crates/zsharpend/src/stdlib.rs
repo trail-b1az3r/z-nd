@@ -194,6 +194,11 @@ fn variant(v: &Value) -> Option<(String, Value)> {
 }
 
 /// The function behind `name`, if built in.
+fn round_to(x: f64, d: i32) -> f64 {
+    let m = 10f64.powi(d);
+    (x * m).round() / m
+}
+
 pub fn builtin(name: &str) -> Option<Value> {
     let f = |n: &str, f: fn(&mut Interp, Vec<Value>) -> R| Some(Value::native(n, f));
     match name {
@@ -280,7 +285,42 @@ pub fn builtin(name: &str) -> Option<Value> {
         "abs" => f(name, |_, a| Ok(numeric(num(&a, 0, "abs")?.abs(), &arg(&a, 0)))),
         "floor" => f(name, |_, a| Ok(Value::Int(num(&a, 0, "floor")?.floor() as i64))),
         "ceil" => f(name, |_, a| Ok(Value::Int(num(&a, 0, "ceil")?.ceil() as i64))),
-        "round" => f(name, |_, a| Ok(Value::Int(num(&a, 0, "round")?.round() as i64))),
+        "round" => f(name, |_, a| {
+            let x = num(&a, 0, "round")?;
+            if a.len() < 2 {
+                return Ok(Value::Int(x.round() as i64));
+            }
+            let d = int(&a, 1, "round")?.clamp(0, 15) as i32;
+            Ok(Value::Float(round_to(x, d)))
+        }),
+        "rand_value" => f(name, |it, a| {
+            let d = int(&a, 0, "rand_value")?.clamp(0, 15) as i32;
+            let rule = int(&a, 1, "rand_value")?;
+            let (lo, hi) = (num(&a, 2, "rand_value")?, num(&a, 3, "rand_value")?);
+            let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
+            if rule != 1 {
+                return Err(format!("rand_value: there's no rule {rule} (rule 1 picks anywhere from min to max)"));
+            }
+            // pick on the grid of D-decimal values, so min and max can both come up
+            let step = 10f64.powi(-d);
+            let (a0, b0) = ((lo / step).ceil(), (hi / step).floor());
+            if a0 > b0 {
+                return Err(format!("rand_value: no value with {d} decimals lies between {lo} and {hi}"));
+            }
+            let k = a0 + (it.random() * (b0 - a0 + 1.0)).floor().min(b0 - a0);
+            Ok(if d == 0 { Value::Int(k as i64) } else { Value::Float(round_to(k * step, d)) })
+        }),
+        "cng_changed" => f(name, |it, a| {
+            let site = text(&a, 0);
+            let v = arg(&a, 1);
+            if let Value::Bool(b) = v {
+                return Ok(Value::Bool(b));
+            }
+            let now = v.to_string();
+            let changed = it.cng_last.get(&site) != Some(&now);
+            it.cng_last.insert(site, now);
+            Ok(Value::Bool(changed))
+        }),
         "sqrt" => f(name, |_, a| Ok(Value::Float(num(&a, 0, "sqrt")?.sqrt()))),
         "sin" => f(name, |_, a| Ok(Value::Float(num(&a, 0, "sin")?.sin()))),
         "cos" => f(name, |_, a| Ok(Value::Float(num(&a, 0, "cos")?.cos()))),
@@ -566,7 +606,7 @@ pub fn builtin(name: &str) -> Option<Value> {
 /// Every built-in global (the docs check that each one is documented).
 pub const GLOBALS: &[&str] = &[
     "Printl", "println", "Print", "print", "chr", "ord", "len", "str", "to_string", "int", "to_int", "float", "to_float", "bool", "type", "range", "abs", "floor",
-    "ceil", "round", "sqrt", "sin", "cos", "tan", "atan2", "pow", "min", "max", "clamp", "lerp", "random", "PI", "TAU", "rgb", "rgba", "hsl", "mix",
+    "ceil", "round", "sqrt", "sin", "cos", "tan", "atan2", "pow", "min", "max", "clamp", "lerp", "random", "rand_value", "cng_changed", "PI", "TAU", "rgb", "rgba", "hsl", "mix",
     "with_alpha", "push", "pop", "map", "filter", "reduce", "sum", "sort", "reverse", "join", "first", "last", "slice", "zip", "upper", "lower",
     "trim", "split", "contains", "starts_with", "ends_with", "replace", "chars", "index_of", "repeat", "keys", "values", "has", "remove", "get",
     "NVec2", "vec2", "assert", "Canvas", "enumerate", "items", "any", "all", "list", "printf", "format", "Some", "Ok", "Err", "is_ok", "is_err",

@@ -89,6 +89,8 @@ pub struct Interp {
     vm_cache: HashMap<usize, Option<Rc<crate::vm::Code>>>,
     /// Functions the VM compiled, and the ones it left to the tree walker.
     pub vm_stats: (usize, usize),
+    /// What each `cng(…)` saw last time (by site).
+    pub cng_last: HashMap<String, String>,
 }
 
 impl Default for Interp {
@@ -122,6 +124,7 @@ impl Interp {
             vm: std::env::var_os("ZSHARPEND_VM").is_none_or(|v| v != "0"),
             vm_cache: HashMap::new(),
             vm_stats: (0, 0),
+            cng_last: HashMap::new(),
         };
         crate::stdlib::install(&mut it);
         it

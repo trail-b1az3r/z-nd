@@ -1,0 +1,27 @@
+// `~~~` rounds or makes random values, `^` is a power, `cng` reacts to changes.
+fn Main() {
+    Printl(~~~(2.6), ~~~(-1.5), ~~~(3.14159, 2), 3^2, 2^3^2)
+    var x = 3
+    var y = 0
+    var moves = 0
+    for step in [1, 1, 2, 2, 2, 5] {
+        x = step
+        cng(x) [x: ~~~, y = x^2, moves = moves + 1]
+    }
+    Printl(x, y, moves)
+    var going = false
+    var hits = 0
+    cng(going) [hits = hits + 1]
+    going = true
+    cng(going) [hits = hits + 1]
+    Printl(hits)
+    var ok = true
+    for i in 0..2000 {
+        let v = ~~~-2:1:-500,750
+        if v < -500 or v > 750 or ~~~(v, 2) != v { ok = false }
+        let w = ~~~:1:1,6
+        if w < 1 or w > 6 or type(w) != "int" { ok = false }
+    }
+    let new_var = ~~~-2:1:-500,750
+    Printl(ok, type(new_var))
+}

@@ -36,6 +36,23 @@ for (k, v) in items(map) { … }   // .zxx: unpack each item
 
 `for` walks lists, ranges, a number (`for i in 5` is `0..5`), maps (their keys), strings (their characters) and array-like objects. `break` and `continue` work in every loop.
 
+## cng: react when a value changes
+
+`cng(watched) [assignments]` runs its assignments when `watched` has changed since that `cng` last ran (the first time counts as a change). It's meant for positions and other values that move. When `watched` is a bool, the assignments run whenever it's true. In the list, `name = value` changes a variable and `name: ~~~` keeps it at its last value.
+
+```zxx run
+fn Main() {
+    var x = 0
+    var y = 0
+    var updates = 0
+    for step in [1, 1, 2, 2, 5] {
+        x = step
+        cng(x) [x: ~~~, y = x^2, updates = updates + 1]
+    }
+    Printl(x, y, updates)
+}
+```
+
 ## match
 
 `match value { pattern => result, … }` is an expression. Patterns, tried in order:
