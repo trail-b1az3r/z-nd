@@ -1,0 +1,276 @@
+// The Zsharpend lexer, written in Zsharpend.
+//
+// Stage 7 of the native-language roadmap starts here: this file turns
+// source text into the same tokens as the Rust lexer (crates/zsharpend/
+// src/lexer.rs). crates/zsharpend/tests/selfhost_lexer.rs runs both over
+// every test program, every example and this file itself, and fails on
+// any difference.
+//
+// lex(src) gives Ok(list of tokens) or Err(message). A token is a map:
+// { kind, value, line, col }, where kind is one of
+// "int" "float" "str" "color" "ident" "op" "newline" "eof".
+// A string's value is a list of parts: { lit: text } or { expr: source, line: n }.
+
+const OPS = ["..=", "...", "|>", "=>", "->", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%=", ":=", "??", "?.", "..", "::", "**", "+", "-",
+    "*", "/", "%", "=", "<", ">", "!", "(", ")", "{", "}", "[", "]", ",", ".", ":", "?", "|", "&", "@"]
+const DIGITS = "0123456789"
+const HEX = "0123456789abcdefABCDEF"
+const SPACE = " \t\r\x0b\x0c"
+
+fn is_digit(c) { return c != "" and DIGITS.contains(c) }
+fn is_hex(c) { return c != "" and HEX.contains(c) }
+fn is_letter(c) {
+    if c == "" { return false }
+    if "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".contains(c) { return true }
+    return upper(c) != lower(c)
+}
+fn is_alnum(c) { return is_letter(c) or is_digit(c) }
+
+fn hex_value(text) {
+    var v = 0
+    for d in chars(lower(text)) {
+        v = v * 16 + "0123456789abcdef".index_of(d)
+    }
+    return v
+}
+
+fn token(kind, value, line, col) {
+    return { kind: kind, value: value, line: line, col: col }
+}
+
+fn lex(src) {
+    return lex_at(src, 1)
+}
+
+fn lex_at(src, first_line) {
+    let c = chars(src)
+    let n = len(c)
+    // the character at j, or "" past the end
+    let at = |j| j < n ? c[j] : ""
+    var i = 0
+    var line = first_line
+    var col = 1
+    var out = []
+    while i < n {
+        let ch = c[i]
+        let l0 = line
+        let c0 = col
+        if ch == "\n" {
+            out.push(token("newline", null, line, col))
+            i += 1
+            line += 1
+            col = 1
+            continue
+        }
+        if ch == ";" {
+            out.push(token("newline", null, line, col))
+            i += 1
+            col += 1
+            continue
+        }
+        if SPACE.contains(ch) {
+            i += 1
+            col += 1
+            continue
+        }
+        if ch == "/" and at(i + 1) == "/" {
+            while i < n and c[i] != "\n" { i += 1 }
+            continue
+        }
+        if ch == "/" and at(i + 1) == "*" {
+            i += 2
+            col += 2
+            while i < n and not (c[i] == "*" and at(i + 1) == "/") {
+                if c[i] == "\n" {
+                    line += 1
+                    col = 1
+                } else {
+                    col += 1
+                }
+                i += 1
+            }
+            if i >= n { return Err("line ${l0}: comment never closed") }
+            i += 2
+            col += 2
+            continue
+        }
+        if is_digit(ch) {
+            let s = i
+            var is_float = false
+            if ch == "0" and (at(i + 1) == "x" or at(i + 1) == "X") {
+                i += 2
+                while is_hex(at(i)) or at(i) == "_" { i += 1 }
+                let t = join(c[s + 2:i], "").replace("_", "")
+                if t == "" { return Err("line ${l0}: bad hex number") }
+                col += i - s
+                out.push(token("int", hex_value(t), l0, c0))
+                continue
+            }
+            while is_digit(at(i)) or at(i) == "_" { i += 1 }
+            if at(i) == "." and is_digit(at(i + 1)) {
+                is_float = true
+                i += 1
+                while is_digit(at(i)) or at(i) == "_" { i += 1 }
+            }
+            let e = at(i + 1)
+            if (at(i) == "e" or at(i) == "E") and (is_digit(e) or e == "-" or e == "+") {
+                is_float = true
+                i += 2
+                while is_digit(at(i)) { i += 1 }
+            }
+            let t = join(c[s:i], "").replace("_", "")
+            col += i - s
+            if is_float or (at(i) == "f" and not is_alnum(at(i + 1))) {
+                if at(i) == "f" {
+                    i += 1
+                    col += 1
+                }
+                out.push(token("float", float(t), l0, c0))
+            } else {
+                out.push(token("int", int(t), l0, c0))
+            }
+            continue
+        }
+        if ch == "#" and join(c[i + 1:i + 8], "") == "include" {
+            out.push(token("ident", "import", l0, c0))
+            i += 8
+            col += 8
+            continue
+        }
+        if ch == "#" and is_hex(at(i + 1)) {
+            let s = i + 1
+            var j = s
+            while is_hex(at(j)) { j += 1 }
+            let hex = join(c[s:j], "")
+            var v = 0
+            if len(hex) == 3 {
+                let d = [hex_value(h) for h in chars(hex)]
+                v = (d[0] * 17) * 16777216 + (d[1] * 17) * 65536 + (d[2] * 17) * 256 + 255
+            } elif len(hex) == 6 {
+                v = hex_value(hex) * 256 + 255
+            } elif len(hex) == 8 {
+                v = hex_value(hex)
+            } else {
+                return Err("line ${l0}: a colour is #rgb, #rrggbb or #rrggbbaa")
+            }
+            col += j - i
+            i = j
+            out.push(token("color", v, l0, c0))
+            continue
+        }
+        if is_letter(ch) or ch == "_" {
+            let s = i
+            while is_alnum(at(i)) or at(i) == "_" { i += 1 }
+            col += i - s
+            out.push(token("ident", join(c[s:i], ""), l0, c0))
+            continue
+        }
+        if ch == "\"" or ch == "'" {
+            let r = lex_string(c, i, line, col)?
+            i = r.i
+            col = r.col
+            out.push(token("str", r.parts, l0, c0))
+            continue
+        }
+        let rest = join(c[i:min(i + 3, n)], "")
+        var found = ""
+        for o in OPS {
+            if rest.starts_with(o) {
+                found = o
+                break
+            }
+        }
+        if found == "" { return Err("line ${line}, column ${col}: unexpected character `${ch}`") }
+        i += len(found)
+        col += len(found)
+        out.push(token("op", found, l0, c0))
+    }
+    out.push(token("newline", null, line, col))
+    out.push(token("eof", null, line, col))
+    return Ok(out)
+}
+
+// A quoted string starting at c[i]: Ok({ parts, i, col }) just past its end.
+fn lex_string(c, start, line, start_col) {
+    let n = len(c)
+    let at = |j| j < n ? c[j] : ""
+    let q = c[start]
+    var i = start + 1
+    var col = start_col + 1
+    var parts = []
+    var lit = ""
+    while true {
+        if i >= n { return Err("line ${line}: string never closed") }
+        let x = c[i]
+        if x == q {
+            i += 1
+            col += 1
+            break
+        }
+        if x == "\n" { return Err("line ${line}: string runs past the end of the line (use \\n)") }
+        if x == "\\" {
+            if i + 1 >= n { return Err("line ${line}: string never closed") }
+            let e = c[i + 1]
+            if e == "x" or e == "u" {
+                var digits = ""
+                var skip = 2
+                if e == "x" {
+                    var k = i + 2
+                    while k < i + 4 and is_hex(at(k)) {
+                        digits += c[k]
+                        k += 1
+                    }
+                    skip = 2 + len(digits)
+                } elif at(i + 2) == "{" {
+                    var k = i + 3
+                    while is_hex(at(k)) {
+                        digits += c[k]
+                        k += 1
+                    }
+                    if at(k) != "}" { return Err("line ${line}: \\u{…} never closed") }
+                    skip = 4 + len(digits)
+                }
+                let code = digits == "" ? -1 : hex_value(digits)
+                if code < 0 or code > 1114111 or (code >= 55296 and code <= 57343) {
+                    return Err("line ${line}: bad \\${e} escape (use \\x1b or \\u{1F600})")
+                }
+                lit += chr(code)
+                i += skip
+                col += skip
+                continue
+            }
+            let simple = { n: "\n", t: "\t", r: "\r", "0": "\x00", e: "\x1b", a: "\x07", b: "\x08" }
+            lit += has(simple, e) ? simple[e] : e
+            i += 2
+            col += 2
+            continue
+        }
+        if x == "\$" and at(i + 1) == "{" {
+            var depth = 1
+            var j = i + 2
+            while j < n and depth > 0 {
+                let y = c[j]
+                if y == "{" {
+                    depth += 1
+                } elif y == "}" {
+                    depth -= 1
+                } elif y == "\n" {
+                    return Err("line ${line}: `\${` never closed")
+                }
+                j += 1
+            }
+            if depth > 0 { return Err("line ${line}: `\${` never closed") }
+            parts.push({ lit: lit })
+            lit = ""
+            parts.push({ expr: join(c[i + 2:j - 1], ""), line: line })
+            col += j - i
+            i = j
+            continue
+        }
+        lit += x
+        i += 1
+        col += 1
+    }
+    parts.push({ lit: lit })
+    return Ok({ parts: parts, i: i, col: col })
+}

@@ -359,6 +359,14 @@ fn Main() {
 }
 ```
 
+::: function chr(code)
+The character whose Unicode code is `code`: `chr(65)` is `"A"`.
+:::
+
+::: function ord(c)
+The Unicode code of a one-character string: `ord("A")` is `65`.
+:::
+
 ::: function upper(s)
 Upper case.
 :::

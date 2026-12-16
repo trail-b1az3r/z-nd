@@ -32,6 +32,20 @@ ZAP is the project/package manager. Planned commands: zap init, zap run, zap bui
 6. Standard library API stabilization.
 7. Self-hosting milestones: write ZAP/runtime/compiler components in Zsharpend and bootstrap from the current implementation.
 
+## Status
+
+| Stage | State | Where |
+|---|---|---|
+| 1. Syntax spec and compatibility tests | done | `docs/syntax-spec.md`, `crates/zsharpend/tests/compat` |
+| 2. Runtime types and reflection | done | `crates/zsharpend/src/types.rs` |
+| 3. Native syntax conveniences | done | parser and lexer tests |
+| 4. ZAP | done: templates, local dependencies, `zap.lock` with content hashes, tests, global installs, single-file `zap run` | `crates/zap`, `docs/zap.md` |
+| 5. Bytecode VM | working: `whetstone run --vm`, `zap run --vm` or `ZSHARPEND_VM=1` compiles functions to bytecode and falls back to the tree walker for what it doesn't cover yet (closures, `match`, comprehensions, struct literals, keyword arguments). Interpretation stays the default. Every test program, and Spire's whole test suite, prints the same on both engines | `crates/zsharpend/src/vm.rs`, `tests/vm_parity.rs` |
+| 6. Standard library API | stable: every core and extender name is listed in `docs/stdlib-api.txt`; a test fails if one disappears or a new one is added without being listed | `crates/whetstone/tests/stdlib_api.rs` |
+| 7. Self-hosting | first milestone: the lexer, rewritten in Zsharpend, produces exactly the Rust lexer's tokens for every program in the repository, itself included | `selfhost/lexer.zxx`, `crates/zsharpend/tests/selfhost_lexer.rs` |
+
+Next: widen the VM until it declines nothing, then make it the default; move the parser into `selfhost/` the same way; a package registry for ZAP.
+
 ## Compatibility and quality gates
 
 Each stage must retain existing fixtures and tests. Add focused tests for old dialects and new syntax, deterministic package installs, dependency cycles, malformed manifests, runtime conversion failures, and interpreter/VM parity. Avoid big-bang rewrites and keep CI passing between commits.

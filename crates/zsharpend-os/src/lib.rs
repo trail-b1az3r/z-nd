@@ -665,7 +665,10 @@ pub fn is_native_binary(path: &str) -> bool {
 // ---------------------------------------------------------------- files
 
 /// `@(a|b)`-style group at the start of `pat`: (kind, alternatives, rest).
-fn ext_group(pat: &[char]) -> Option<(char, Vec<Vec<char>>, &[char])> {
+/// An extglob group: its operator, its alternatives, and the rest of the pattern.
+type ExtGroup<'a> = (char, Vec<Vec<char>>, &'a [char]);
+
+fn ext_group(pat: &[char]) -> Option<ExtGroup<'_>> {
     let kind = *pat.first()?;
     if !matches!(kind, '@' | '?' | '*' | '+' | '!') || pat.get(1) != Some(&'(') {
         return None;
@@ -755,22 +758,6 @@ pub fn fnmatch(pattern: &str, s: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = s.chars().collect();
     glob_match(&p, &t)
-}
-
-#[cfg(test)]
-mod glob_tests {
-    use super::fnmatch;
-    #[test]
-    fn extended_groups() {
-        assert!(fnmatch("@(foo|bar)", "bar"));
-        assert!(!fnmatch("@(foo|bar)", "baz"));
-        assert!(fnmatch("*.@(jpg|png)", "a.png"));
-        assert!(fnmatch("?(x)y", "y") && fnmatch("?(x)y", "xy") && !fnmatch("?(x)y", "xxy"));
-        assert!(fnmatch("*(ab)c", "ababc") && fnmatch("*(ab)c", "c"));
-        assert!(fnmatch("+(ab)c", "abc") && !fnmatch("+(ab)c", "c"));
-        assert!(fnmatch("!(foo)", "bar") && !fnmatch("!(foo)", "foo"));
-        assert!(fnmatch("a*[0-9]", "abc7") && fnmatch("*", ""));
-    }
 }
 
 fn has_magic(s: &str) -> bool {
@@ -1275,5 +1262,21 @@ impl Extender for Os {
     }
     fn modules(&self, _it: &mut Interp) -> Vec<(String, Value)> {
         vec![("os".into(), module(self.args.clone()))]
+    }
+}
+
+#[cfg(test)]
+mod glob_tests {
+    use super::fnmatch;
+    #[test]
+    fn extended_groups() {
+        assert!(fnmatch("@(foo|bar)", "bar"));
+        assert!(!fnmatch("@(foo|bar)", "baz"));
+        assert!(fnmatch("*.@(jpg|png)", "a.png"));
+        assert!(fnmatch("?(x)y", "y") && fnmatch("?(x)y", "xy") && !fnmatch("?(x)y", "xxy"));
+        assert!(fnmatch("*(ab)c", "ababc") && fnmatch("*(ab)c", "c"));
+        assert!(fnmatch("+(ab)c", "abc") && !fnmatch("+(ab)c", "c"));
+        assert!(fnmatch("!(foo)", "bar") && !fnmatch("!(foo)", "foo"));
+        assert!(fnmatch("a*[0-9]", "abc7") && fnmatch("*", ""));
     }
 }

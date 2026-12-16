@@ -1,8 +1,3 @@
-## Native-language direction
-
-The evolution plan for a less Rust-shaped language, runtime-interpreted types, a more distinctive syntax, and the ZAP package manager is tracked in [the native-language roadmap](docs/native-language-roadmap.md). This direction preserves existing Z#++ compatibility while developing a more native Zsharpend dialect and tooling.
-
-
 # z-nd — Zsharpend
 
 **Zsharpend** is the next Z#++: a small, sandboxed, embeddable scripting language whose programs are `.zxx` files, compiled and run by **Whetstone**. It keeps everything Z#++ (and Sam-astro's Z#) could do — `.zsp`, `.zsx` and `.zsg` files load unchanged — and adds:
@@ -18,9 +13,11 @@ The evolution plan for a less Rust-shaped language, runtime-interpreted types, a
 ![A scene drawn by gfx3d](docs/img/gfx3d-scene.png)
 
 ```sh
-cargo install --path crates/whetstone
-whetstone new hello && cd hello && whetstone run
+cargo install --path crates/whetstone --path crates/zap
+zap new hello && cd hello && zap run
 ```
+
+**ZAP** is the package tool: templates, local dependencies, a hashed `zap.lock`, `zap test`, and `zap run file.zxx` for single files. See [docs/zap.md](docs/zap.md).
 
 ## Crates
 
@@ -31,14 +28,19 @@ whetstone new hello && cd hello && whetstone run
 | [`zsharpend-3d`](crates/zsharpend-3d) | The `gfx3d` script extender. |
 | [`zsharpend-os`](crates/zsharpend-os) | The `os` script extender: terminal, processes, files and environment, for programs that leave the sandbox. |
 | [`whetstone`](crates/whetstone) | The compiler and the `whetstone` command. |
+| [`zap`](crates/zap) | The package tool and the `zap` command. |
 | [`zsharpend-docs`](crates/zsharpend-docs) | Builds the documentation site from [`docs/site/`](docs/site), running every example. |
 
 ## Documentation
 
 `cargo run -p zsharpend-docs`, then open `target/zsharpend-docs/index.html`: a tutorial, the language reference, the library reference (with a module index, a general index and search), Whetstone and `.wtf`, extending, embedding, and Z#++ compatibility.
 
+## Native-language direction
+
+The evolution plan for a less Rust-shaped language, runtime-interpreted types, a more distinctive syntax, and the ZAP package manager is tracked in [the native-language roadmap](docs/native-language-roadmap.md). This direction preserves existing Z#++ compatibility while developing a more native Zsharpend dialect and tooling.
+
 ## Status
 
-Whetstone checks and bundles programs and runs them on the Zsharpend interpreter; it doesn't generate machine code. Script extenders are compiled into the host (Rust can't safely load native plugins at run time). StonedGem's browser runtime loads Z#++ scripts today; `.zxx` scripts need it built with this crate, which has the same API.
+Whetstone checks and bundles programs and runs them on the Zsharpend interpreter; `--vm` runs functions on a bytecode VM instead, with the interpreter as fallback. It doesn't generate machine code. The standard library's names are frozen in [docs/stdlib-api.txt](docs/stdlib-api.txt), and the first self-hosted piece, a lexer written in Zsharpend, lives in [selfhost/](selfhost). Progress is in [the roadmap](docs/native-language-roadmap.md). Script extenders are compiled into the host (Rust can't safely load native plugins at run time). StonedGem's browser runtime loads Z#++ scripts today; `.zxx` scripts need it built with this crate, which has the same API.
 
 MIT licensed. Zsharpend grew from Z#++ (StonedGem) and [Z#](https://github.com/sam-astro/Z-Sharp) by Sam-astro.

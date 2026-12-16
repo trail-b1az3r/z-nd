@@ -209,6 +209,20 @@ pub fn builtin(name: &str) -> Option<Value> {
             Ok(Value::Null)
         }),
         // ── Conversion / inspection ──
+        // ── Characters and their codes ──
+        "chr" => f(name, |_, a| {
+            let n = int(&a, 0, "chr")?;
+            let c = u32::try_from(n).ok().and_then(char::from_u32).ok_or(format!("chr: {n} isn't a character code"))?;
+            Ok(Value::str(&c.to_string()))
+        }),
+        "ord" => f(name, |_, a| {
+            let t = text(&a, 0);
+            let mut cs = t.chars();
+            match (cs.next(), cs.next()) {
+                (Some(c), None) => Ok(Value::Int(c as i64)),
+                _ => Err(format!("ord: wants one character, got {:?}", t)),
+            }
+        }),
         "len" => f(name, |_, a| {
             Ok(Value::Int(match arg(&a, 0) {
                 Value::List(l) => l.borrow().len(),
@@ -551,7 +565,7 @@ pub fn builtin(name: &str) -> Option<Value> {
 
 /// Every built-in global (the docs check that each one is documented).
 pub const GLOBALS: &[&str] = &[
-    "Printl", "println", "Print", "print", "len", "str", "to_string", "int", "to_int", "float", "to_float", "bool", "type", "range", "abs", "floor",
+    "Printl", "println", "Print", "print", "chr", "ord", "len", "str", "to_string", "int", "to_int", "float", "to_float", "bool", "type", "range", "abs", "floor",
     "ceil", "round", "sqrt", "sin", "cos", "tan", "atan2", "pow", "min", "max", "clamp", "lerp", "random", "PI", "TAU", "rgb", "rgba", "hsl", "mix",
     "with_alpha", "push", "pop", "map", "filter", "reduce", "sum", "sort", "reverse", "join", "first", "last", "slice", "zip", "upper", "lower",
     "trim", "split", "contains", "starts_with", "ends_with", "replace", "chars", "index_of", "repeat", "keys", "values", "has", "remove", "get",
