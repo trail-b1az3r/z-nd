@@ -42,9 +42,9 @@ ZAP is the project/package manager. Planned commands: zap init, zap run, zap bui
 | 4. ZAP | done: templates, local dependencies, a package registry (folder-based: `zap publish`, `zap yank`, version requirements, immutable releases, archives re-hashed before use), `zap.lock` with content hashes, tests, global installs, single-file `zap run` | `crates/zap`, `docs/zap.md` |
 | 5. Bytecode VM | done: the default engine. Every function with a body compiles: to slot-based bytecode, or, when it uses closures, `match`, comprehensions, `switch`, typed declarations or keyword arguments, to *scoped* bytecode whose locals live in real scopes so closures capture exactly as in the tree walker. The tree walker stays a first-class mode (`--tree`, `ZSHARPEND_VM=0`). The whole workspace test suite and Spire's suite pass on both engines; a test fails if the VM declines any function. Speed is on par with the tree walker for now: call setup, shared by both, dominates | `crates/zsharpend/src/vm.rs`, `tests/vm_parity.rs` |
 | 6. Standard library API | stable: every core and extender name is listed in `docs/stdlib-api.txt`; a test fails if one disappears or a new one is added without being listed | `crates/whetstone/tests/stdlib_api.rs` |
-| 7. Self-hosting | first milestone: the lexer, rewritten in Zsharpend, produces exactly the Rust lexer's tokens for every program in the repository, itself included | `selfhost/lexer.zxx`, `crates/zsharpend/tests/selfhost_lexer.rs` |
+| 7. Self-hosting | two milestones: the lexer and the parser, rewritten in Zsharpend, produce exactly the Rust lexer's tokens and the Rust parser's syntax trees (and error messages) for every program in the repository, themselves included | `selfhost/lexer.zxx`, `selfhost/parser.zxx`, `crates/zsharpend/tests/selfhost_lexer.rs`, `selfhost_parser.rs` |
 
-Next: make calls cheaper so the VM pulls ahead of the tree walker; move the parser into `selfhost/` the same way as the lexer; an HTTP transport for ZAP registries.
+Next: make calls cheaper so the VM pulls ahead of the tree walker; self-host the next layer (the checker or ZAP's resolver) and run the toolchain on its own lexer and parser; an HTTP transport for ZAP registries.
 
 ## Compatibility and quality gates
 

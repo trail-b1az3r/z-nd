@@ -1,0 +1,1357 @@
+// The Zsharpend parser, written in Zsharpend.
+//
+// The second self-hosted piece (roadmap stage 7), after the lexer: this
+// file turns tokens from lexer.zxx into the same syntax tree as the Rust
+// parser (crates/zsharpend/src/parser.rs), for every file kind but .zsg.
+// crates/zsharpend/tests/selfhost_parser.rs prints both trees in one
+// S-expression format (sexpr below) over every program in the repository,
+// this file included, and fails on any difference, error messages too.
+//
+// parse(src, kind) gives Ok(list of items) or Err(message); kind is
+// "program" (.zsp), "zxx" or "header" (.zsx). Every node is a map whose
+// `k` names its kind: items "func" "struct" "impl" "enum" "trait"
+// "importmod" "on" "import" "stmt", statements "let" "assign" "expr" "if"
+// "while" "for" "return" "break" "continue" "throw" "try" "block"
+// "destructure" "print" "bare" "switch", expressions "null" "bool" "int"
+// "float" "str" "color" "var" "list" "map" "structlit" "unary" "binary"
+// "ternary" "call" "index" "field" "lambda" "range" "match" "comp"
+// "subscript" "tryop" "named" "path".
+
+import "lexer.zxx"
+
+const KEYWORDS = ["func", "let", "const", "var", "global", "if", "else", "while", "for", "in", "return", "break", "continue", "struct", "impl", "on", "import",
+    "match", "try", "catch", "throw", "true", "false", "null", "and", "or", "not", "extern", "kernel", "fragment"]
+const ZXX_KEYWORDS = ["fn", "enum", "trait", "loop", "elif", "switch", "case", "mut", "from", "None", "True", "False"]
+const TYPE_NAMES = ["int", "float", "string", "bool", "list", "map", "color", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "usize", "isize",
+    "str", "String", "I8", "I16", "I32", "I64", "U0", "U8", "U16", "U32", "U64", "F64", "Bool"]
+const GENERIC_TYPES = ["list", "array", "map", "optional", "Option", "result", "Result", "tuple"]
+const SIMPLE_TYPES = ["int", "float", "number", "text", "string", "str", "bool", "byte", "char", "color", "any", "dynamic"]
+
+fn parse(src, kind) {
+    let r = lex(src)
+    if is_err(r) { return r }
+    let p = new_parser(unwrap(r), kind)
+    try {
+        return Ok(file(p))
+    } catch e {
+        return Err(e)
+    }
+}
+
+fn new_parser(toks, kind) {
+    return { toks: toks, pos: 0, kind: kind, zxx: kind == "zxx", splits: [] }
+}
+
+fn is_type_name(s) { return s in TYPE_NAMES }
+fn starts_upper(s) {
+    if s == "" { return false }
+    let c = s[0]
+    return upper(c) == c and lower(c) != c
+}
+
+// ── Tokens ──
+
+fn peek(p) { return p.toks[p.pos] }
+fn peek_at(p, n) {
+    let i = p.pos + n
+    return p.toks[i < len(p.toks) ? i : len(p.toks) - 1]
+}
+fn tline(p) { return p.toks[p.pos].line }
+fn advance(p) {
+    let t = p.toks[p.pos]
+    if p.pos < len(p.toks) - 1 { p.pos += 1 }
+    return t
+}
+fn is_op(t, o) { return t.kind == "op" and t.value == o }
+fn is_nl(t) { return t.kind == "newline" }
+fn is_eof(t) { return t.kind == "eof" }
+fn at_op(p, o) { return is_op(peek(p), o) }
+fn at_kw(p, k) {
+    let t = peek(p)
+    return t.kind == "ident" and t.value == k
+}
+fn eat_op(p, o) {
+    if at_op(p, o) {
+        advance(p)
+        return true
+    }
+    return false
+}
+fn eat_kw(p, k) {
+    if at_kw(p, k) {
+        advance(p)
+        return true
+    }
+    return false
+}
+fn reserved(p, s) { return s in KEYWORDS or (p.zxx and s in ZXX_KEYWORDS) }
+
+// How an error message names a token.
+fn tokdisp(t) {
+    let k = t.kind
+    if k == "int" { return str(t.value) }
+    if k == "float" {
+        let x = t.value
+        if x == floor(x) and abs(x) < 1e15 { return str(int(x)) }
+        return str(x)
+    }
+    if k == "str" { return "a string" }
+    if k == "color" { return "#" + format("%08x", t.value) }
+    if k == "ident" or k == "op" { return "`" + t.value + "`" }
+    if k == "newline" { return "end of line" }
+    return "end of file"
+}
+
+fn err(p, what) {
+    throw "line ${tline(p)}: expected ${what}, found ${tokdisp(peek(p))}"
+}
+fn expect_op(p, o) {
+    if !eat_op(p, o) { err(p, "`" + o + "`") }
+}
+fn ident(p) {
+    let t = peek(p)
+    if t.kind == "ident" and (!reserved(p, t.value) or t.value == "global") {
+        advance(p)
+        return t.value
+    }
+    err(p, "a name")
+}
+fn skip_nl(p) {
+    while is_nl(peek(p)) { advance(p) }
+}
+fn first_after_newlines(p) {
+    var n = 0
+    while is_nl(peek_at(p, n)) { n += 1 }
+    return n
+}
+fn continues_on_next_line(p) {
+    let n = first_after_newlines(p)
+    let t = peek_at(p, n)
+    return n > 0 and (is_op(t, ".") or is_op(t, "?.") or is_op(t, "|>"))
+}
+fn ends_stmt(t) { return is_nl(t) or is_eof(t) or is_op(t, "}") }
+fn end_stmt(p) {
+    let t = peek(p)
+    if is_nl(t) {
+        advance(p)
+        return
+    }
+    if is_op(t, "}") or is_eof(t) { return }
+    err(p, "the end of the line")
+}
+
+// ── Nodes ──
+
+fn var_node(name, line) { return { k: "var", name: name, line: line } }
+fn str_node(s) { return { k: "str", segs: [{ lit: s }] } }
+fn call_node(f, args, line) { return { k: "call", f: f, args: args, line: line } }
+fn ty_node(name, array) { return { name: name, array: array } }
+fn let_node(name, ty, value, is_global, constant, native, line) {
+    return { k: "let", name: name, ty: ty, value: value, global: is_global, constant: constant, native: native, line: line }
+}
+
+// ── Items ──
+
+fn file(p) {
+    var items = []
+    loop {
+        skip_nl(p)
+        if is_eof(peek(p)) { return items }
+        // `@decorator` before a function: `f = decorator(f)` after it
+        if p.zxx and at_op(p, "@") {
+            let line = tline(p)
+            var decos = []
+            while eat_op(p, "@") {
+                decos.push(postfix(p, true))
+                skip_nl(p)
+            }
+            let it = item(p)
+            if it.k != "func" { throw "line ${line}: a decorator goes before a function" }
+            let name = it.f.name
+            items.push(it)
+            var i = len(decos) - 1
+            while i >= 0 {
+                let call = call_node(decos[i], [var_node(name, line)], line)
+                items.push({ k: "stmt", s: { k: "assign", target: var_node(name, line), op: "=", value: call, line: line } })
+                i -= 1
+            }
+            continue
+        }
+        items.push(item(p))
+    }
+}
+
+fn item(p) {
+    let line = tline(p)
+    if eat_kw(p, "extern") {
+        if !eat_kw(p, "func") { err(p, "`func` after `extern`") }
+        return { k: "func", f: func_def(p, true) }
+    }
+    if eat_kw(p, "func") or (p.zxx and eat_kw(p, "fn")) {
+        return { k: "func", f: func_def(p, p.kind == "header") }
+    }
+    // HolyC / C: `I64 Square(I64 x) { … }`, the return type first
+    if p.zxx {
+        let t0 = peek(p)
+        if t0.kind == "ident" and peek_at(p, 1).kind == "ident" and is_op(peek_at(p, 2), "(") {
+            let t = t0.value
+            if is_type_name(t) or starts_upper(t) {
+                advance(p)
+                let f = func_def(p, false)
+                if t != "U0" { f.ret = ty_node(t, false) }
+                return { k: "func", f: f }
+            }
+        }
+    }
+    if eat_kw(p, "struct") { return struct_item(p, line) }
+    if at_kw(p, "kernel") or at_kw(p, "fragment") {
+        let which = at_kw(p, "kernel") ? "kernel" : "fragment"
+        if p.kind != "gpu" { throw "line ${line}: `${which}` belongs in a .zsg file" }
+        advance(p)
+        return { k: which, f: func_def(p, false) }
+    }
+    // `from module import a, b as c`
+    if p.zxx and eat_kw(p, "from") {
+        let name = ident(p)
+        if !eat_kw(p, "import") { err(p, "`import` after `from module`") }
+        var names = []
+        loop {
+            let n = ident(p)
+            var alias = null
+            if eat_kw(p, "as") { alias = ident(p) }
+            names.push({ name: n, alias: alias })
+            if !eat_op(p, ",") { break }
+        }
+        end_stmt(p)
+        return { k: "importmod", name: name, alias: null, names: names, line: line }
+    }
+    // `import nd` / `import nd as np`: a module, not a file
+    if p.zxx and at_kw(p, "import") and peek_at(p, 1).kind == "ident" {
+        advance(p)
+        let name = ident(p)
+        var alias = null
+        if eat_kw(p, "as") { alias = ident(p) }
+        end_stmt(p)
+        return { k: "importmod", name: name, alias: alias, names: null, line: line }
+    }
+    if eat_kw(p, "import") {
+        let t = advance(p)
+        if t.kind != "str" { throw "line ${line}: expected a file name after `import`" }
+        let parts = t.value
+        if len(parts) != 1 or !has(parts[0], "lit") { throw "line ${line}: an import path can't use `\${…}`" }
+        end_stmt(p)
+        return { k: "import", path: parts[0].lit, line: line }
+    }
+    if p.kind == "header" {
+        if at_kw(p, "const") { return { k: "stmt", s: stmt(p) } }
+        throw "line ${line}: a .zsx header holds declarations only (func signatures, struct, const, import), not ${tokdisp(peek(p))}"
+    }
+    if p.kind == "gpu" {
+        if at_kw(p, "const") { return { k: "stmt", s: stmt(p) } }
+        throw "line ${line}: a .zsg file holds kernels, fragments, helper funcs, structs and consts, not ${tokdisp(peek(p))}"
+    }
+    if p.zxx and eat_kw(p, "enum") { return enum_item(p, line) }
+    if p.zxx and eat_kw(p, "trait") {
+        let name = ident(p)
+        skip_nl(p)
+        expect_op(p, "{")
+        var methods = []
+        loop {
+            skip_nl(p)
+            if eat_op(p, "}") { break }
+            if !(eat_kw(p, "func") or eat_kw(p, "fn")) { err(p, "`fn` inside `trait`") }
+            // a trait method may have a default body
+            let l = tline(p)
+            let fname = ident(p)
+            let params = param_list(p)
+            var ret = null
+            if eat_op(p, "->") { ret = ty(p) }
+            var body = null
+            if is_op(peek_at(p, first_after_newlines(p)), "{") { body = block(p) }
+            end_stmt(p)
+            methods.push({ name: fname, params: params, ret: ret, body: body, line: l })
+        }
+        return { k: "trait", name: name, methods: methods, line: line }
+    }
+    if eat_kw(p, "impl") {
+        var name = ident(p)
+        var of_trait = null
+        if p.zxx and eat_kw(p, "for") {
+            of_trait = name
+            name = ident(p)
+        }
+        skip_nl(p)
+        expect_op(p, "{")
+        var methods = []
+        loop {
+            skip_nl(p)
+            if eat_op(p, "}") { break }
+            if !(eat_kw(p, "func") or (p.zxx and eat_kw(p, "fn"))) { err(p, "`func` inside `impl`") }
+            methods.push(func_def(p, false))
+        }
+        return { k: "impl", name: name, methods: methods, line: line, of_trait: of_trait }
+    }
+    if eat_kw(p, "on") {
+        let event = ident(p)
+        var filter = null
+        if peek(p).kind == "str" { filter = primary(p, true) }
+        var params = []
+        if eat_op(p, "(") {
+            while !eat_op(p, ")") {
+                params.push(ident(p))
+                eat_op(p, ",")
+            }
+        }
+        let body = block(p)
+        return { k: "on", event: event, filter: filter, params: params, body: body, line: line }
+    }
+    return { k: "stmt", s: stmt(p) }
+}
+
+fn struct_item(p, line) {
+    let name = ident(p)
+    skip_nl(p)
+    expect_op(p, "{")
+    var fields = []
+    loop {
+        skip_nl(p)
+        if eat_op(p, "}") { break }
+        let f = ident(p)
+        var t = null
+        if eat_op(p, ":") { t = ty(p) }
+        fields.push({ name: f, ty: t })
+        eat_op(p, ",")
+    }
+    return { k: "struct", name: name, fields: fields, line: line }
+}
+
+// `enum Name { A, B(x), C(x: float, y) }`; a field given only as a type
+// (`Circle(float)`) is named by its position
+fn enum_item(p, line) {
+    let name = ident(p)
+    skip_nl(p)
+    expect_op(p, "{")
+    var variants = []
+    loop {
+        skip_nl(p)
+        if eat_op(p, "}") { break }
+        let v = ident(p)
+        var fields = []
+        if eat_op(p, "(") {
+            var i = 0
+            loop {
+                skip_nl(p)
+                if eat_op(p, ")") { break }
+                var f = ident(p)
+                if eat_op(p, ":") {
+                    ty(p)
+                } elif is_type_name(f) {
+                    f = str(i)
+                }
+                fields.push(f)
+                i += 1
+                skip_nl(p)
+                eat_op(p, ",")
+            }
+        }
+        variants.push({ name: v, fields: fields })
+        skip_nl(p)
+        eat_op(p, ",")
+    }
+    return { k: "enum", name: name, variants: variants, line: line }
+}
+
+// `name := value` or `name: Type [= value]`, else null (nothing consumed)
+fn native_decl(p, is_global, line) {
+    let t = peek(p)
+    if t.kind != "ident" { return null }
+    let name = t.value
+    if reserved(p, name) or name == "default" { return null }
+    if is_op(peek_at(p, 1), ":=") {
+        advance(p)
+        advance(p)
+        skip_nl(p)
+        let value = expr(p, false)
+        end_stmt(p)
+        return let_node(name, null, value, is_global, false, true, line)
+    }
+    let t2 = peek_at(p, 2)
+    if !is_op(peek_at(p, 1), ":") or !(t2.kind == "ident" or is_op(t2, "[") or is_op(t2, "(")) { return null }
+    let start = p.pos
+    advance(p)
+    advance(p)
+    var t_ = null
+    var good = false
+    try {
+        t_ = ty(p)
+        good = at_op(p, "=") or ends_stmt(peek(p))
+    } catch e {
+        good = false
+    }
+    if !good {
+        p.pos = start
+        return null
+    }
+    var value = null
+    if eat_op(p, "=") {
+        skip_nl(p)
+        value = expr(p, false)
+    }
+    end_stmt(p)
+    return let_node(name, t_, value, is_global, false, true, line)
+}
+
+// ── Types ──
+
+fn closes_type(t) {
+    return is_op(t, ")") or is_op(t, ",") or is_op(t, "]") or is_op(t, "}") or is_nl(t) or is_eof(t)
+}
+
+// in an expression, is a type written here (`list<int>`, `int?`)?
+fn type_ahead(p) {
+    let t = peek(p)
+    if t.kind != "ident" { return false }
+    let name = t.value
+    if name in SIMPLE_TYPES and is_op(peek_at(p, 1), "?") { return closes_type(peek_at(p, 2)) }
+    if !(name in GENERIC_TYPES) or !is_op(peek_at(p, 1), "<") { return false }
+    let start = p.pos
+    let undo = len(p.splits)
+    var ok = false
+    try {
+        ty(p)
+        ok = closes_type(peek(p))
+    } catch e {
+        ok = false
+    }
+    p.pos = start
+    while len(p.splits) > undo {
+        let s = p.splits.pop()
+        s.t.value = s.v
+    }
+    return ok
+}
+
+fn ty(p) {
+    // `[T]` keeps its original shape
+    if eat_op(p, "[") {
+        let inner = ty(p).name
+        expect_op(p, "]")
+        return ty_node(inner, true)
+    }
+    var name = ty_text(p)
+    while at_op(p, "?") {
+        let n = peek_at(p, 1)
+        if is_op(n, ".") or is_op(n, "?") or is_op(n, "??") { break }
+        advance(p)
+        name += "?"
+    }
+    return ty_node(name, name.starts_with("list<"))
+}
+
+fn ty_text(p) {
+    if eat_op(p, "(") {
+        var parts = [ty(p).name]
+        while eat_op(p, ",") { parts.push(ty(p).name) }
+        expect_op(p, ")")
+        return "(" + join(parts, ", ") + ")"
+    }
+    let name = ident(p)
+    if !eat_op(p, "<") { return name }
+    var parts = [ty(p).name]
+    while eat_op(p, ",") { parts.push(ty(p).name) }
+    // `>=` after a type list is `>` then `=`
+    if at_op(p, ">>") {
+        split_op(p, ">")
+    } elif at_op(p, ">=") {
+        split_op(p, "=")
+    } else {
+        expect_op(p, ">")
+    }
+    return name + "<" + join(parts, ", ") + ">"
+}
+
+// consume the first `>` of a two-character operator, leaving `rest`
+fn split_op(p, rest) {
+    let t = p.toks[p.pos]
+    p.splits.push({ t: t, v: t.value })
+    t.value = rest
+}
+
+fn param_list(p) {
+    expect_op(p, "(")
+    var ps = []
+    loop {
+        skip_nl(p)
+        if eat_op(p, ")") { return ps }
+        var kind = ""
+        if (at_kw(p, "buf") or at_kw(p, "uniform")) and peek_at(p, 1).kind == "ident" {
+            kind = advance(p).value
+        }
+        // HolyC / C parameters: `I64 x`, the type first
+        var t_ = null
+        if p.zxx {
+            let t0 = peek(p)
+            if t0.kind == "ident" and peek_at(p, 1).kind == "ident" and (is_type_name(t0.value) or starts_upper(t0.value)) {
+                advance(p)
+                t_ = ty_node(t0.value, false)
+            }
+        }
+        var name = "self"
+        if at_kw(p, "self") {
+            advance(p)
+        } else {
+            name = ident(p)
+        }
+        if eat_op(p, ":") { t_ = ty(p) }
+        var default = null
+        if eat_op(p, "=") { default = expr(p, false) }
+        ps.push({ name: name, ty: t_, default: default, kind: kind })
+        skip_nl(p)
+        if !eat_op(p, ",") {
+            skip_nl(p)
+            expect_op(p, ")")
+            return ps
+        }
+    }
+}
+
+fn func_def(p, decl_only) {
+    let line = tline(p)
+    let name = ident(p)
+    let params = param_list(p)
+    var ret = null
+    if eat_op(p, "->") { ret = ty(p) }
+    // Z# puts the brace on the next line
+    let has_body = is_op(peek_at(p, first_after_newlines(p)), "{")
+    if decl_only {
+        if has_body and p.kind == "header" { throw "line ${line}: `${name}` has a body; in a .zsx header write only its signature" }
+        if has_body { throw "line ${line}: an `extern func` has no body" }
+        end_stmt(p)
+        return { name: name, params: params, ret: ret, body: null, line: line }
+    }
+    if !has_body { throw "line ${line}: `${name}` needs a body `{ … }`" }
+    let body = block(p)
+    return { name: name, params: params, ret: ret, body: body, line: line }
+}
+
+// ── Statements ──
+
+fn block(p) {
+    skip_nl(p)
+    expect_op(p, "{")
+    var out = []
+    loop {
+        skip_nl(p)
+        if eat_op(p, "}") { return out }
+        if is_eof(peek(p)) { err(p, "`}`") }
+        out.push(stmt(p))
+    }
+}
+
+fn names_list(p) {
+    var names = []
+    loop {
+        names.push(ident(p))
+        if !eat_op(p, ",") { break }
+    }
+    return names
+}
+
+fn stmt(p) {
+    let line = tline(p)
+    let is_global = eat_kw(p, "global")
+    if at_kw(p, "let") or at_kw(p, "const") or at_kw(p, "var") {
+        let constant = at_kw(p, "const")
+        advance(p)
+        if p.zxx {
+            eat_kw(p, "mut")
+            // `let (a, b) = …` / `let a, b = …`
+            let paren = at_op(p, "(")
+            if paren or (peek(p).kind == "ident" and is_op(peek_at(p, 1), ",")) {
+                if paren { advance(p) }
+                let names = names_list(p)
+                if paren { expect_op(p, ")") }
+                expect_op(p, "=")
+                skip_nl(p)
+                let value = tuple_expr(p)
+                end_stmt(p)
+                return { k: "destructure", names: names, value: value, declare: true, line: line }
+            }
+        }
+        let name = ident(p)
+        var t_ = null
+        if eat_op(p, ":") { t_ = ty(p) }
+        var value = null
+        if eat_op(p, "=") {
+            skip_nl(p)
+            value = expr(p, false)
+        }
+        if constant and value == null { throw "line ${line}: `const ${name}` needs a value" }
+        end_stmt(p)
+        return let_node(name, t_, value, is_global, constant, false, line)
+    }
+    // Z#: `int x = 1`, `Vec2 p = NVec2(1, 2)`, `string s`
+    let t0 = peek(p)
+    let t1 = peek_at(p, 1)
+    if t0.kind == "ident" and t1.kind == "ident" and !(t0.value in KEYWORDS) and !(t1.value in KEYWORDS) {
+        let t2 = peek_at(p, 2)
+        if is_op(t2, "=") or is_nl(t2) or is_eof(t2) or is_op(t2, "}") {
+            advance(p)
+            advance(p)
+            var value = null
+            if eat_op(p, "=") {
+                skip_nl(p)
+                value = expr(p, false)
+            }
+            end_stmt(p)
+            return let_node(t1.value, ty_node(t0.value, false), value, is_global, false, false, line)
+        }
+    }
+    // native declarations: `name: Type = value`, `name := value`
+    if p.zxx {
+        let s = native_decl(p, is_global, line)
+        if s != null { return s }
+    }
+    if is_global { throw "line ${line}: `global` goes before a declaration (`global int x = 1`)" }
+    if eat_kw(p, "if") { return if_rest(p, line) }
+    if p.zxx and eat_kw(p, "loop") {
+        let body = block(p)
+        end_stmt(p)
+        return { k: "while", cond: { k: "bool", v: true }, body: body, line: line }
+    }
+    if p.zxx and eat_kw(p, "switch") { return switch_rest(p, line) }
+    if eat_kw(p, "while") {
+        let cond = expr(p, true)
+        let body = block(p)
+        end_stmt(p)
+        return { k: "while", cond: cond, body: body, line: line }
+    }
+    if eat_kw(p, "for") {
+        // `for (k, v) in pairs` unpacks each item
+        if p.zxx and at_op(p, "(") {
+            advance(p)
+            let names = names_list(p)
+            expect_op(p, ")")
+            if !eat_kw(p, "in") { err(p, "`in`") }
+            let iter = expr(p, true)
+            let body = block(p)
+            end_stmt(p)
+            let tmp = "__item${line}"
+            let body2 = [{ k: "destructure", names: names, value: var_node(tmp, line), declare: true, line: line }] + body
+            return { k: "for", var: tmp, index: null, iter: iter, body: body2, line: line }
+        }
+        let v = ident(p)
+        var index = null
+        if eat_op(p, ",") { index = ident(p) }
+        if !eat_kw(p, "in") { err(p, "`in`") }
+        let iter = expr(p, true)
+        let body = block(p)
+        end_stmt(p)
+        return { k: "for", var: v, index: index, iter: iter, body: body, line: line }
+    }
+    if eat_kw(p, "return") {
+        var v = null
+        if !ends_stmt(peek(p)) { v = expr(p, false) }
+        end_stmt(p)
+        return { k: "return", v: v, line: line }
+    }
+    if eat_kw(p, "break") {
+        end_stmt(p)
+        return { k: "break", line: line }
+    }
+    if eat_kw(p, "continue") {
+        end_stmt(p)
+        return { k: "continue", line: line }
+    }
+    if eat_kw(p, "throw") {
+        let v = expr(p, false)
+        end_stmt(p)
+        return { k: "throw", e: v, line: line }
+    }
+    if eat_kw(p, "try") {
+        let body = block(p)
+        let save = p.pos
+        skip_nl(p)
+        if !eat_kw(p, "catch") {
+            p.pos = save
+            err(p, "`catch` after `try { … }`")
+        }
+        var v = null
+        if peek(p).kind == "ident" { v = ident(p) }
+        let catch_body = block(p)
+        end_stmt(p)
+        return { k: "try", body: body, var: v, catch_body: catch_body, line: line }
+    }
+    if at_op(p, "{") {
+        let b = block(p)
+        end_stmt(p)
+        return { k: "block", b: b }
+    }
+    let e = expr(p, false)
+    if p.zxx {
+        // HolyC: `"text";` prints; `"%d items\n", n;` is printf
+        if e.k == "str" and (at_op(p, ",") or ends_stmt(peek(p))) {
+            var args = []
+            while eat_op(p, ",") {
+                skip_nl(p)
+                args.push(expr(p, false))
+            }
+            end_stmt(p)
+            return { k: "print", fmt: e, args: args, line: line }
+        }
+        // Python: `a, b = b, a`
+        if e.k == "var" and at_op(p, ",") {
+            var names = [e.name]
+            while eat_op(p, ",") { names.push(ident(p)) }
+            expect_op(p, "=")
+            skip_nl(p)
+            let value = tuple_expr(p)
+            end_stmt(p)
+            return { k: "destructure", names: names, value: value, declare: false, line: line }
+        }
+        // HolyC: a bare function name calls it
+        if e.k == "var" and ends_stmt(peek(p)) {
+            end_stmt(p)
+            return { k: "bare", e: e, line: line }
+        }
+    }
+    for op in ["=", "+=", "-=", "*=", "/=", "%="] {
+        if at_op(p, op) {
+            advance(p)
+            if !(e.k in ["var", "index", "field", "subscript"]) { throw "line ${line}: can't assign to that" }
+            skip_nl(p)
+            let value = expr(p, false)
+            end_stmt(p)
+            return { k: "assign", target: e, op: op, value: value, line: line }
+        }
+    }
+    end_stmt(p)
+    return { k: "expr", e: e, line: line }
+}
+
+// `a, b` on the right of a destructuring assignment: a list
+fn tuple_expr(p) {
+    let first = expr(p, false)
+    if !at_op(p, ",") { return first }
+    var items = [first]
+    while eat_op(p, ",") { items.push(expr(p, false)) }
+    return { k: "list", items: items }
+}
+
+// HolyC `switch v { case 1: … case 2...5: … default: … }`
+fn switch_rest(p, line) {
+    let value = expr(p, true)
+    skip_nl(p)
+    expect_op(p, "{")
+    var cases = []
+    var default_body = null
+    var in_default = false
+    loop {
+        skip_nl(p)
+        if eat_op(p, "}") { break }
+        if eat_kw(p, "case") {
+            var pats = []
+            loop {
+                let a = additive(p, false)
+                var b = null
+                if eat_op(p, "...") { b = additive(p, false) }
+                pats.push({ a: a, b: b })
+                if !eat_op(p, ",") { break }
+            }
+            expect_op(p, ":")
+            cases.push({ pats: pats, body: [] })
+            in_default = false
+            continue
+        }
+        if eat_kw(p, "default") {
+            expect_op(p, ":")
+            default_body = []
+            in_default = true
+            continue
+        }
+        let st = stmt(p)
+        if in_default {
+            default_body.push(st)
+        } elif len(cases) > 0 {
+            cases[-1].body.push(st)
+        } else {
+            throw "line ${line}: a statement in `switch` before any `case`"
+        }
+    }
+    end_stmt(p)
+    return { k: "switch", value: value, cases: cases, default_body: default_body, line: line }
+}
+
+fn if_rest(p, line) {
+    let cond = expr(p, true)
+    let then_body = block(p)
+    let save = p.pos
+    skip_nl(p)
+    let elif_ = p.zxx and eat_kw(p, "elif")
+    var else_body = null
+    if elif_ or eat_kw(p, "else") {
+        if elif_ or eat_kw(p, "if") {
+            let l = tline(p)
+            else_body = [if_rest(p, l)]
+        } else {
+            else_body = block(p)
+            end_stmt(p)
+        }
+    } else {
+        p.pos = save
+        end_stmt(p)
+    }
+    return { k: "if", cond: cond, then_body: then_body, else_body: else_body, line: line }
+}
+
+// ── Expressions ──
+
+// `ns` (no struct): in `if`/`while`/`for` heads, `Name {` starts the block
+fn expr(p, ns) {
+    var e = ternary(p, ns)
+    loop {
+        if continues_on_next_line(p) and is_op(peek_at(p, first_after_newlines(p)), "|>") { skip_nl(p) }
+        if !eat_op(p, "|>") { return e }
+        skip_nl(p)
+        let line = tline(p)
+        let rhs = ternary(p, ns)
+        if rhs.k == "call" {
+            e = call_node(rhs.f, [e] + rhs.args, rhs.line)
+        } else {
+            e = call_node(rhs, [e], line)
+        }
+    }
+}
+
+fn ternary(p, ns) {
+    let c = coalesce(p, ns)
+    if eat_op(p, "?") {
+        skip_nl(p)
+        let a = expr(p, ns)
+        skip_nl(p)
+        expect_op(p, ":")
+        skip_nl(p)
+        let b = expr(p, ns)
+        return { k: "ternary", c: c, a: a, b: b }
+    }
+    return c
+}
+
+// `ops`: operators; `kws`: [word, operator] pairs; `sub`: the next level
+fn binary_level(p, ns, ops, kws, sub) {
+    var l = sub(p, ns)
+    loop {
+        var op = null
+        for o in ops {
+            if at_op(p, o) {
+                op = o
+                break
+            }
+        }
+        if op == null {
+            for kw in kws {
+                if at_kw(p, kw[0]) {
+                    op = kw[1]
+                    break
+                }
+            }
+        }
+        if op == null { return l }
+        advance(p)
+        skip_nl(p)
+        let r = sub(p, ns)
+        l = { k: "binary", op: op, a: l, b: r }
+    }
+}
+
+fn coalesce(p, ns) { return binary_level(p, ns, ["??"], [], or_level) }
+fn or_level(p, ns) { return binary_level(p, ns, ["||"], [["or", "||"]], and_level) }
+fn and_level(p, ns) { return binary_level(p, ns, ["&&"], [["and", "&&"]], equality) }
+fn equality(p, ns) { return binary_level(p, ns, ["==", "!="], [], compare) }
+fn compare(p, ns) {
+    var l = binary_level(p, ns, ["<=", ">=", "<", ">"], [["in", "in"]], range_level)
+    // Python: `x not in xs`
+    while p.zxx and at_kw(p, "not") and peek_at(p, 1).kind == "ident" and peek_at(p, 1).value == "in" {
+        advance(p)
+        advance(p)
+        skip_nl(p)
+        let r = range_level(p, ns)
+        l = { k: "unary", op: "!", x: { k: "binary", op: "in", a: l, b: r } }
+    }
+    return l
+}
+fn range_level(p, ns) {
+    let l = additive(p, ns)
+    if at_op(p, "..") or at_op(p, "..=") {
+        let incl = at_op(p, "..=")
+        advance(p)
+        let r = additive(p, ns)
+        return { k: "range", a: l, b: r, incl: incl }
+    }
+    return l
+}
+fn additive(p, ns) { return binary_level(p, ns, ["+", "-"], [], multiplicative) }
+fn multiplicative(p, ns) {
+    // `@`: matrix multiplication (Python), for nd arrays
+    if p.zxx { return binary_level(p, ns, ["*", "/", "%", "@"], [], power) }
+    return binary_level(p, ns, ["*", "/", "%"], [], power)
+}
+fn power(p, ns) {
+    let base = unary(p, ns)
+    if eat_op(p, "**") {
+        skip_nl(p)
+        let ex = power(p, ns)
+        return { k: "binary", op: "**", a: base, b: ex }
+    }
+    return base
+}
+fn unary(p, ns) {
+    if eat_op(p, "-") { return { k: "unary", op: "-", x: unary(p, ns) } }
+    if eat_op(p, "!") or eat_kw(p, "not") { return { k: "unary", op: "!", x: unary(p, ns) } }
+    return postfix(p, ns)
+}
+
+fn args(p, close) {
+    var out = []
+    loop {
+        skip_nl(p)
+        if eat_op(p, close) { return out }
+        // Python keyword arguments `f(x, axis=0)`
+        if p.zxx and close == ")" and peek(p).kind == "ident" and is_op(peek_at(p, 1), "=") {
+            let n = advance(p).value
+            advance(p)
+            skip_nl(p)
+            let v = expr(p, false)
+            out.push({ k: "named", name: n, v: v })
+            skip_nl(p)
+            if !eat_op(p, ",") {
+                skip_nl(p)
+                expect_op(p, close)
+                return out
+            }
+            continue
+        }
+        out.push(expr(p, false))
+        skip_nl(p)
+        if !eat_op(p, ",") {
+            skip_nl(p)
+            expect_op(p, close)
+            return out
+        }
+    }
+}
+
+fn postfix(p, ns) {
+    var e = primary(p, ns)
+    loop {
+        if continues_on_next_line(p) {
+            let t = peek_at(p, first_after_newlines(p))
+            if is_op(t, ".") or is_op(t, "?.") { skip_nl(p) }
+        }
+        let line = tline(p)
+        let n1 = peek_at(p, 1)
+        if eat_op(p, "(") {
+            e = call_node(e, args(p, ")"), line)
+        } elif eat_op(p, "[") {
+            skip_nl(p)
+            if p.zxx {
+                let subs = subscripts(p)
+                if len(subs) == 1 and has(subs[0], "at") {
+                    e = { k: "index", o: e, i: subs[0].at }
+                } else {
+                    e = { k: "subscript", o: e, subs: subs }
+                }
+                continue
+            }
+            let i = expr(p, false)
+            skip_nl(p)
+            expect_op(p, "]")
+            e = { k: "index", o: e, i: i }
+        } elif p.zxx and at_op(p, "?") and (is_nl(n1) or is_eof(n1) or is_op(n1, ")") or is_op(n1, ",") or is_op(n1, "]") or is_op(n1, "}") or is_op(n1, ".") or is_op(n1, "?")) {
+            // Rust: `value?`
+            advance(p)
+            e = { k: "tryop", x: e, line: line }
+        } elif p.zxx and at_op(p, "::") {
+            if e.k != "var" { throw "line ${line}: `::` goes after an enum's name" }
+            advance(p)
+            let v = ident(p)
+            e = { k: "path", e: e.name, v: v, line: line }
+        } elif at_op(p, ".") or at_op(p, "?.") {
+            let opt = at_op(p, "?.")
+            advance(p)
+            let t = advance(p)
+            var name = ""
+            if t.kind == "ident" {
+                name = t.value
+            } elif t.kind == "int" {
+                name = str(t.value)
+            } else {
+                throw "line ${line}: expected a field name after `.`, found ${tokdisp(t)}"
+            }
+            e = { k: "field", o: e, name: name, opt: opt }
+        } else {
+            return e
+        }
+    }
+}
+
+fn sub_part(p) {
+    if at_op(p, ":") or at_op(p, "::") or at_op(p, ",") or at_op(p, "]") { return null }
+    return expr(p, false)
+}
+
+// inside `[…]`: `i`, `a:b`, `a:b:c`, `::2`, several separated by commas
+fn subscripts(p) {
+    var subs = []
+    loop {
+        skip_nl(p)
+        let start = sub_part(p)
+        if eat_op(p, "::") {
+            // `a[::2]` lexes `::` as one token
+            subs.push({ slice: [start, null, sub_part(p)] })
+        } elif eat_op(p, ":") {
+            let stop = sub_part(p)
+            var step = null
+            if eat_op(p, ":") { step = sub_part(p) }
+            subs.push({ slice: [start, stop, step] })
+        } else {
+            if start == null { throw "line ${tline(p)}: empty subscript" }
+            subs.push({ at: start })
+        }
+        skip_nl(p)
+        if eat_op(p, "]") { return subs }
+        expect_op(p, ",")
+    }
+}
+
+// after `[first` or `{k: v`: ` for x in xs if cond`
+fn comp_tail(p) {
+    let paren = eat_op(p, "(")
+    let vars = names_list(p)
+    if paren { expect_op(p, ")") }
+    if !eat_kw(p, "in") { err(p, "`in`") }
+    let iter = ternary(p, false)
+    skip_nl(p)
+    var cond = null
+    if eat_kw(p, "if") { cond = ternary(p, false) }
+    skip_nl(p)
+    return { vars: vars, iter: iter, cond: cond }
+}
+
+fn struct_lit_ahead(p) {
+    if !is_op(peek_at(p, 1), "{") { return false }
+    var n = 2
+    while is_nl(peek_at(p, n)) { n += 1 }
+    let t = peek_at(p, n)
+    return is_op(t, "}") or (t.kind == "ident" and is_op(peek_at(p, n + 1), ":"))
+}
+
+fn parse_expr_kind(src, line, kind) {
+    let r = lex_at(src, line)
+    if is_err(r) { throw r.error }
+    let q = new_parser(unwrap(r), kind)
+    skip_nl(q)
+    let e = expr(q, false)
+    skip_nl(q)
+    if !is_eof(peek(q)) { throw "line ${line}: unexpected ${tokdisp(peek(q))} in `\${…}`" }
+    return e
+}
+
+fn lambda_node(params, ret, body, line) {
+    return { k: "lambda", f: { name: "lambda", params: params, ret: ret, body: body, line: line } }
+}
+
+fn primary(p, ns) {
+    let line = tline(p)
+    let t = peek(p)
+    let k = t.kind
+    if k == "int" or k == "float" or k == "color" {
+        advance(p)
+        return { k: k, v: t.value }
+    }
+    if k == "str" {
+        advance(p)
+        var segs = []
+        for part in t.value {
+            if has(part, "lit") {
+                if part.lit != "" { segs.push({ lit: part.lit }) }
+            } else {
+                segs.push({ e: parse_expr_kind(part.expr, part.line, p.kind) })
+            }
+        }
+        return { k: "str", segs: segs }
+    }
+    if is_op(t, "(") {
+        advance(p)
+        skip_nl(p)
+        if p.zxx and eat_op(p, ")") { return { k: "list", items: [] } }
+        let e = expr(p, false)
+        skip_nl(p)
+        if p.zxx and at_op(p, ",") {
+            // a tuple `(a, b)` is a list
+            var items = [e]
+            while eat_op(p, ",") {
+                skip_nl(p)
+                if at_op(p, ")") { break }
+                items.push(expr(p, false))
+                skip_nl(p)
+            }
+            expect_op(p, ")")
+            return { k: "list", items: items }
+        }
+        expect_op(p, ")")
+        return e
+    }
+    if is_op(t, "[") {
+        advance(p)
+        if p.zxx {
+            skip_nl(p)
+            if eat_op(p, "]") { return { k: "list", items: [] } }
+            let first = expr(p, false)
+            skip_nl(p)
+            if eat_kw(p, "for") {
+                let c = comp_tail(p)
+                expect_op(p, "]")
+                return { k: "comp", elem: first, value: null, vars: c.vars, iter: c.iter, cond: c.cond }
+            }
+            var items = [first]
+            if eat_op(p, ",") {
+                items = items + args(p, "]")
+            } else {
+                expect_op(p, "]")
+            }
+            return { k: "list", items: items }
+        }
+        return { k: "list", items: args(p, "]") }
+    }
+    if is_op(t, "{") {
+        advance(p)
+        var kv = []
+        loop {
+            skip_nl(p)
+            if eat_op(p, "}") { return { k: "map", kv: kv } }
+            var bare = null
+            var key = null
+            let kt = peek(p)
+            if kt.kind == "ident" and is_op(peek_at(p, 1), ":") {
+                let l = tline(p)
+                advance(p)
+                bare = { name: kt.value, line: l }
+                key = str_node(kt.value)
+            } else {
+                key = expr(p, false)
+            }
+            expect_op(p, ":")
+            skip_nl(p)
+            let v = expr(p, false)
+            skip_nl(p)
+            if p.zxx and len(kv) == 0 and eat_kw(p, "for") {
+                let c = comp_tail(p)
+                expect_op(p, "}")
+                // in a comprehension the key is an expression
+                if bare != null { key = var_node(bare.name, bare.line) }
+                return { k: "comp", elem: key, value: v, vars: c.vars, iter: c.iter, cond: c.cond }
+            }
+            kv.push({ key: key, val: v })
+            skip_nl(p)
+            eat_op(p, ",")
+        }
+    }
+    if is_op(t, "|") or is_op(t, "||") {
+        // |a, b| expr   or   |a| { block }   or   || expr
+        let empty = is_op(t, "||")
+        advance(p)
+        var params = []
+        if !empty {
+            while !eat_op(p, "|") {
+                let name = ident(p)
+                var t_ = null
+                if eat_op(p, ":") { t_ = ty(p) }
+                params.push({ name: name, ty: t_, default: null, kind: "" })
+                eat_op(p, ",")
+            }
+        }
+        var body = null
+        if at_op(p, "{") {
+            body = block(p)
+        } else {
+            body = [{ k: "return", v: expr(p, ns), line: line }]
+        }
+        return lambda_node(params, null, body, line)
+    }
+    if k == "ident" and p.zxx and type_ahead(p) {
+        // `list<int>`, `int?` as values
+        let t_ = ty(p)
+        return call_node(var_node("Type", line), [str_node(t_.name)], line)
+    }
+    if k == "ident" {
+        let s = t.value
+        if s == "true" or s == "false" {
+            advance(p)
+            return { k: "bool", v: s == "true" }
+        }
+        if s == "null" {
+            advance(p)
+            return { k: "null" }
+        }
+        if p.zxx and (s == "None" or s == "True" or s == "False") {
+            advance(p)
+            if s == "None" { return { k: "null" } }
+            return { k: "bool", v: s == "True" }
+        }
+        if s == "func" or (p.zxx and s == "fn") {
+            advance(p)
+            let params = param_list(p)
+            var ret = null
+            if eat_op(p, "->") { ret = ty(p) }
+            let body = block(p)
+            return lambda_node(params, ret, body, line)
+        }
+        if s == "match" {
+            advance(p)
+            let v = expr(p, true)
+            skip_nl(p)
+            expect_op(p, "{")
+            var arms = []
+            loop {
+                skip_nl(p)
+                if eat_op(p, "}") { break }
+                var pats = []
+                if at_kw(p, "_") {
+                    advance(p)
+                } else {
+                    loop {
+                        pats.push(range_level(p, false))
+                        if !eat_op(p, "|") { break }
+                    }
+                }
+                var guard = null
+                if eat_kw(p, "if") { guard = expr(p, false) }
+                expect_op(p, "=>")
+                skip_nl(p)
+                let l = tline(p)
+                var body = null
+                if at_op(p, "{") {
+                    body = block(p)
+                } else {
+                    body = [{ k: "expr", e: expr(p, false), line: l }]
+                }
+                eat_op(p, ",")
+                arms.push({ pats: pats, guard: guard, body: body })
+            }
+            return { k: "match", v: v, arms: arms }
+        }
+        if reserved(p, s) { err(p, "an expression") }
+        if !ns and starts_upper(s) and struct_lit_ahead(p) {
+            advance(p)
+            advance(p)
+            var fields = []
+            loop {
+                skip_nl(p)
+                if eat_op(p, "}") { return { k: "structlit", name: s, fields: fields } }
+                let f = ident(p)
+                expect_op(p, ":")
+                skip_nl(p)
+                fields.push({ name: f, e: expr(p, false) })
+                skip_nl(p)
+                eat_op(p, ",")
+            }
+        }
+        advance(p)
+        return var_node(s, line)
+    }
+    err(p, "an expression")
+}
+
+// ── The tree as an S-expression ──
+//
+// The format both parsers print for the comparison test.
+
+fn q(s) { return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\"" }
+fn b(x) { return x ? "t" : "f" }
+fn sx(name, parts) { return "(" + join([name] + parts, " ") + ")" }
+fn opt(x, f) { return x == null ? "-" : f(x) }
+fn optq(x) { return x == null ? "-" : q(x) }
+
+fn sexpr(items) { return join([sx_item(it) for it in items], "\n") }
+
+fn sx_ty(t) { return sx("ty", [q(t.name), b(t.array)]) }
+fn sx_param(pa) { return sx("param", [q(pa.name), opt(pa.ty, sx_ty), opt(pa.default, sx_expr), q(pa.kind)]) }
+fn sx_block(stmts) { return sx("block", [sx_stmt(s) for s in stmts]) }
+fn sx_fdef(f) {
+    return join([q(f.name), sx("params", [sx_param(pa) for pa in f.params]), opt(f.ret, sx_ty), opt(f.body, sx_block), str(f.line)], " ")
+}
+fn sx_func(f) { return "(func " + sx_fdef(f) + ")" }
+
+fn sx_item(it) {
+    let k = it.k
+    if k == "func" { return sx_func(it.f) }
+    if k == "struct" { return sx("struct", [q(it.name), sx("fields", [sx("field", [q(f.name), opt(f.ty, sx_ty)]) for f in it.fields]), str(it.line)]) }
+    if k == "impl" { return sx("impl", [q(it.name), optq(it.of_trait), sx("methods", [sx_func(m) for m in it.methods]), str(it.line)]) }
+    if k == "enum" { return sx("enum", [q(it.name), sx("variants", [sx("variant", [q(v.name)] + [q(f) for f in v.fields]) for v in it.variants]), str(it.line)]) }
+    if k == "trait" { return sx("trait", [q(it.name), sx("methods", [sx_func(m) for m in it.methods]), str(it.line)]) }
+    if k == "importmod" {
+        let names = it.names == null ? "-" : sx("names", [sx("n", [q(n.name), optq(n.alias)]) for n in it.names])
+        return sx("importmod", [q(it.name), optq(it.alias), names, str(it.line)])
+    }
+    if k == "on" { return sx("on", [q(it.event), opt(it.filter, sx_expr), sx("ps", [q(x) for x in it.params]), sx_block(it.body), str(it.line)]) }
+    if k == "import" { return sx("import", [q(it.path), str(it.line)]) }
+    if k == "kernel" or k == "fragment" { return "(" + k + " " + sx_fdef(it.f) + ")" }
+    return sx("item", [sx_stmt(it.s)])
+}
+
+fn sx_stmt(s) {
+    let k = s.k
+    if k == "let" { return sx("let", [q(s.name), opt(s.ty, sx_ty), opt(s.value, sx_expr), b(s.global), b(s.constant), b(s.native), str(s.line)]) }
+    if k == "assign" { return sx("assign", [s.op, sx_expr(s.target), sx_expr(s.value), str(s.line)]) }
+    if k == "expr" { return sx("expr", [sx_expr(s.e), str(s.line)]) }
+    if k == "if" { return sx("if", [sx_expr(s.cond), sx_block(s.then_body), opt(s.else_body, sx_block), str(s.line)]) }
+    if k == "while" { return sx("while", [sx_expr(s.cond), sx_block(s.body), str(s.line)]) }
+    if k == "for" { return sx("for", [q(s.var), optq(s.index), sx_expr(s.iter), sx_block(s.body), str(s.line)]) }
+    if k == "return" { return sx("return", [opt(s.v, sx_expr), str(s.line)]) }
+    if k == "break" or k == "continue" { return sx(k, [str(s.line)]) }
+    if k == "throw" { return sx("throw", [sx_expr(s.e), str(s.line)]) }
+    if k == "try" { return sx("try", [sx_block(s.body), optq(s.var), sx_block(s.catch_body), str(s.line)]) }
+    if k == "block" { return sx("blockstmt", [sx_block(s.b)]) }
+    if k == "destructure" { return sx("destructure", [sx("names", [q(n) for n in s.names]), sx_expr(s.value), b(s.declare), str(s.line)]) }
+    if k == "print" { return sx("print", [sx_expr(s.fmt), sx("args", [sx_expr(a) for a in s.args]), str(s.line)]) }
+    if k == "bare" { return sx("bare", [sx_expr(s.e), str(s.line)]) }
+    // switch
+    let cases = sx("cases", [sx("case", [sx("pats", [sx("pat", [sx_expr(pt.a), opt(pt.b, sx_expr)]) for pt in c.pats]), sx_block(c.body)]) for c in s.cases])
+    return sx("switch", [sx_expr(s.value), cases, opt(s.default_body, sx_block), str(s.line)])
+}
+
+fn sx_seg(g) { return has(g, "lit") ? q(g.lit) : sx_expr(g.e) }
+fn sx_sub(u) {
+    if has(u, "at") { return sx("at", [sx_expr(u.at)]) }
+    return sx("slice", [opt(x, sx_expr) for x in u.slice])
+}
+
+fn sx_expr(e) {
+    let k = e.k
+    if k == "null" { return "null" }
+    if k == "bool" { return e.v ? "true" : "false" }
+    if k == "int" or k == "float" or k == "color" { return sx(k, [str(e.v)]) }
+    if k == "str" { return sx("str", [sx_seg(g) for g in e.segs]) }
+    if k == "var" { return sx("var", [q(e.name), str(e.line)]) }
+    if k == "list" { return sx("list", [sx_expr(x) for x in e.items]) }
+    if k == "map" { return sx("map", [sx("kv", [sx_expr(x.key), sx_expr(x.val)]) for x in e.kv]) }
+    if k == "structlit" { return sx("structlit", [q(e.name)] + [sx("fv", [q(f.name), sx_expr(f.e)]) for f in e.fields]) }
+    if k == "unary" { return sx("unary", [e.op, sx_expr(e.x)]) }
+    if k == "binary" { return sx("binary", [e.op, sx_expr(e.a), sx_expr(e.b)]) }
+    if k == "ternary" { return sx("ternary", [sx_expr(e.c), sx_expr(e.a), sx_expr(e.b)]) }
+    if k == "call" { return sx("call", [sx_expr(e.f), sx("args", [sx_expr(a) for a in e.args]), str(e.line)]) }
+    if k == "index" { return sx("index", [sx_expr(e.o), sx_expr(e.i)]) }
+    if k == "field" { return sx("field", [sx_expr(e.o), q(e.name), b(e.opt)]) }
+    if k == "lambda" { return "(lambda " + sx_fdef(e.f) + ")" }
+    if k == "range" { return sx("range", [sx_expr(e.a), sx_expr(e.b), b(e.incl)]) }
+    if k == "match" {
+        let arms = [sx("arm", [sx("pats", [sx_expr(x) for x in a.pats]), opt(a.guard, sx_expr), sx_block(a.body)]) for a in e.arms]
+        return sx("match", [sx_expr(e.v)] + arms)
+    }
+    if k == "comp" { return sx("comp", [sx_expr(e.elem), opt(e.value, sx_expr), sx("vars", [q(v) for v in e.vars]), sx_expr(e.iter), opt(e.cond, sx_expr)]) }
+    if k == "subscript" { return sx("subscript", [sx_expr(e.o)] + [sx_sub(u) for u in e.subs]) }
+    if k == "tryop" { return sx("tryop", [sx_expr(e.x), str(e.line)]) }
+    if k == "named" { return sx("named", [q(e.name), sx_expr(e.v)]) }
+    return sx("path", [q(e.e), q(e.v), str(e.line)])
+}
