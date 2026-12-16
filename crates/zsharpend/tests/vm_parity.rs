@@ -165,11 +165,145 @@ fn programs_match_on_both_engines() {
 }
 
 #[test]
-fn the_vm_declines_what_it_does_not_cover() {
+fn the_vm_declines_nothing() {
+    // Functions slot mode can't express compile in scoped mode instead.
     let code = "fn adder(n) {\n    return fn(x) { return x + n }\n}\nfn Main() {\n    let f = adder(2)\n    Printl(f(3))\n}\n";
     let read = source(code);
     let (tree, _) = run_with(&read, "main.zxx", false);
     let (vm, stats) = run_with(&read, "main.zxx", true);
     assert_eq!(tree, vm);
-    assert!(stats.1 >= 1, "a closure should be left to the tree walker: {stats:?}");
+    assert_eq!(stats.1, 0, "nothing should be left to the tree walker: {stats:?}");
+    // …across every fixture and program too
+    let root = compat();
+    let read = move |p: &str| std::fs::read_to_string(root.join(p)).ok();
+    for n in std::fs::read_dir(compat()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()) {
+        if (n.ends_with(".zsp") || n.ends_with(".zxx")) && !n.starts_with('_') {
+            let (_, stats) = run_with(&read, &n, true);
+            assert_eq!(stats.1, 0, "{n}: {stats:?}");
+        }
+    }
+    for (i, code) in PROGRAMS.iter().chain(SCOPED.iter()).enumerate() {
+        let (_, stats) = run_with(&source(code), "main.zxx", true);
+        assert_eq!(stats.1, 0, "program {i}: {stats:?}");
+    }
+}
+
+/// Programs that need scoped mode: closures over loop variables and
+/// blocks, shadowing, break/continue leaving try, switch and match, typed
+/// and native declarations, keyword arguments, comprehensions.
+const SCOPED: &[&str] = &[
+    r#"
+fn makers() {
+    let fs = []
+    for i in 0..3 {
+        let j = i * 10
+        fs.push(|| i + j)
+    }
+    var n = 0
+    let counter = fn() { n += 1; return n }
+    counter()
+    counter()
+    return [fs.map(|f| f()), n]
+}
+fn Main() {
+    Printl(makers())
+    let x = 1
+    if true {
+        let x = 2
+        Printl(x)
+    }
+    Printl(x)
+}
+"#,
+    r#"
+fn scan(xs) {
+    let out = []
+    for x in xs {
+        try {
+            if x == 2 { continue }
+            if x == 5 { break }
+            if x == 3 { throw "three" }
+            out.push(x)
+        } catch e {
+            out.push(e)
+        }
+    }
+    var i = 0
+    while i < 10 {
+        i += 1
+        switch i {
+            case 2: continue;
+            case 4: break;
+            default: out.push(i);
+        }
+    }
+    return out
+}
+fn Main() { Printl(scan([1, 2, 3, 4, 5, 6])) }
+"#,
+    r#"
+enum Shape { Circle(r), Rect(w, h), Empty }
+struct P { x: int }
+fn area(s) {
+    return match s {
+        Circle(r) => r * r * 3,
+        Rect(w, h) => w * h,
+        _ => 0,
+    }
+}
+fn box(w, h = 1, label = "box") { return "${label}:${w}x${h}" }
+fn Main() {
+    total := 0
+    for s in [Shape::Circle(1), Rect(2, 3), Empty] {
+        total += area(s)
+        if total > 100 { break }
+    }
+    name: text = "n"
+    let typed: list<int> = [1, 2]
+    const K = 7
+    Printl(total, name, typed, K, box(3, label="wide"), [x * x for x in typed if x > 1], P { x: 1 }.x)
+    let a = 1
+    let b = 2
+    a, b = b, a
+    Printl(a, b)
+    "%d-%s\n", 4, "z";
+    try { total = "x" } catch e { Printl(e) }
+    try { K = 1 } catch e { Printl(e) }
+}
+"#,
+    r#"
+fn find(xs, want) {
+    for i, x in xs {
+        let r = match x == want {
+            true => i,
+            _ => null,
+        }
+        if r != null { return r }
+    }
+    return -1
+}
+fn nested() {
+    let out = []
+    for i in 0..3 {
+        for j in 0..3 {
+            if j == 1 { continue }
+            if i == 2 { break }
+            out.push(fn() { return "${i}${j}" })
+        }
+    }
+    return out.map(|f| f())
+}
+fn Main() { Printl(find([5, 6, 7], 7), find([1], 9), nested()) }
+"#,
+];
+
+#[test]
+fn scoped_programs_match_on_both_engines() {
+    for (i, code) in SCOPED.iter().enumerate() {
+        let read = source(code);
+        let (tree, _) = run_with(&read, "main.zxx", false);
+        let (vm, _) = run_with(&read, "main.zxx", true);
+        assert!(tree.is_ok(), "program {i} failed in the tree walker: {tree:?}");
+        assert_eq!(tree, vm, "program {i}");
+    }
 }

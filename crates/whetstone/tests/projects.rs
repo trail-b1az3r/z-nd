@@ -86,7 +86,7 @@ fn whetstone() {
     whetstone::new_project(&web, "web", "stonedgem").unwrap();
     let b = Project::open(&web).unwrap().compile().unwrap();
     assert!(b.ok(), "{:?}", b.diagnostics.iter().map(|d| d.to_string()).collect::<Vec<_>>());
-    let out = b.bundle.run(&RunOptions { page_url: Some("https://example.com/x".into()), page_title: Some("X".into()), seed: None, vm: false }).map_err(|b| b.1).unwrap().output();
+    let out = b.bundle.run(&RunOptions { page_url: Some("https://example.com/x".into()), page_title: Some("X".into()), seed: None, vm: false, tree: false }).map_err(|b| b.1).unwrap().output();
     assert!(out.contains("[stonedgem] notify(Opened X)"), "{out}");
     // A browser-only function is unknown to a standalone project.
     let lone = root.join("lone");

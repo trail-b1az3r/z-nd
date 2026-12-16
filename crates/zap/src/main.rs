@@ -12,7 +12,8 @@ USAGE
   zap init [name] [--template app|lib|script]    make a package here
   zap run [-- args]          build and run the package's entry
   zap run <file.zxx>         run one file on its own (no package needed)
-      --vm                   run functions on the bytecode VM where it can
+      --tree                 run on the tree-walking interpreter instead of
+                             the bytecode VM (the default)
   zap build                  write build/<name>.wsb (runs with `zap run build/<name>.wsb`)
   zap check                  check the package and its dependencies
   zap test                   run tests/*.zxx (compares with tests/<name>.expected when present)
@@ -136,10 +137,10 @@ fn counts(b: &whetstone::Build) -> String {
 }
 
 /// Run a bundle: (ran without error, its output, the error).
-static VM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TREE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn run_bundle(b: &Bundle, seed: Option<u64>, show: bool) -> (bool, String, Option<String>) {
-    let opts = RunOptions { seed, vm: VM.load(std::sync::atomic::Ordering::Relaxed), ..Default::default() };
+    let opts = RunOptions { seed, tree: TREE.load(std::sync::atomic::Ordering::Relaxed), ..Default::default() };
     let (ok, out, err) = match b.run(&opts) {
         Ok(p) => (true, p.output(), None),
         Err(e) => {
@@ -161,8 +162,8 @@ fn execute(args: &[String]) -> Result<ExitCode, String> {
     let rest = &args[1..];
     let pos = positionals(rest);
     let seed = flag(rest, "--seed").and_then(|s| s.parse().ok());
-    if rest.iter().take_while(|a| *a != "--").any(|a| a == "--vm") {
-        VM.store(true, std::sync::atomic::Ordering::Relaxed);
+    if rest.iter().take_while(|a| *a != "--").any(|a| a == "--tree") {
+        TREE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     match cmd.as_str() {
         "help" | "--help" | "-h" => println!("{HELP}"),

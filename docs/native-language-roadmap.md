@@ -40,11 +40,11 @@ ZAP is the project/package manager. Planned commands: zap init, zap run, zap bui
 | 2. Runtime types and reflection | done | `crates/zsharpend/src/types.rs` |
 | 3. Native syntax conveniences | done | parser and lexer tests |
 | 4. ZAP | done: templates, local dependencies, `zap.lock` with content hashes, tests, global installs, single-file `zap run` | `crates/zap`, `docs/zap.md` |
-| 5. Bytecode VM | working: `whetstone run --vm`, `zap run --vm` or `ZSHARPEND_VM=1` compiles functions to bytecode and falls back to the tree walker for what it doesn't cover yet (closures, `match`, comprehensions, struct literals, keyword arguments). Interpretation stays the default. Every test program, and Spire's whole test suite, prints the same on both engines | `crates/zsharpend/src/vm.rs`, `tests/vm_parity.rs` |
+| 5. Bytecode VM | done: the default engine. Every function with a body compiles: to slot-based bytecode, or, when it uses closures, `match`, comprehensions, `switch`, typed declarations or keyword arguments, to *scoped* bytecode whose locals live in real scopes so closures capture exactly as in the tree walker. The tree walker stays a first-class mode (`--tree`, `ZSHARPEND_VM=0`). The whole workspace test suite and Spire's suite pass on both engines; a test fails if the VM declines any function. Speed is on par with the tree walker for now: call setup, shared by both, dominates | `crates/zsharpend/src/vm.rs`, `tests/vm_parity.rs` |
 | 6. Standard library API | stable: every core and extender name is listed in `docs/stdlib-api.txt`; a test fails if one disappears or a new one is added without being listed | `crates/whetstone/tests/stdlib_api.rs` |
 | 7. Self-hosting | first milestone: the lexer, rewritten in Zsharpend, produces exactly the Rust lexer's tokens for every program in the repository, itself included | `selfhost/lexer.zxx`, `crates/zsharpend/tests/selfhost_lexer.rs` |
 
-Next: widen the VM until it declines nothing, then make it the default; move the parser into `selfhost/` the same way; a package registry for ZAP.
+Next: make calls cheaper so the VM pulls ahead of the tree walker; move the parser into `selfhost/` the same way as the lexer; a package registry for ZAP.
 
 ## Compatibility and quality gates
 

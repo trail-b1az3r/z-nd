@@ -15,7 +15,7 @@ zap run script.zxx        # one file, no package needed
 | `zap new <folder> [--template app\|lib\|script]` | make a package in a new folder |
 | `zap init [name] [--template …]` | make a package in this folder |
 | `zap run [file] [-- args]` | build and run the entry (or `file`, or a built `.wsb`) |
-| `zap run --vm` | run on the bytecode VM where it can |
+| `zap run --tree` | run on the tree-walking interpreter instead of the bytecode VM (the default) |
 | `zap build` | write `build/<name>.wsb` |
 | `zap check` | check the package and its dependencies |
 | `zap test` | run `tests/*.zxx`, comparing with `tests/<name>.expected` when present |

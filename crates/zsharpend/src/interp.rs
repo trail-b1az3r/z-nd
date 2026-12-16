@@ -117,7 +117,9 @@ impl Interp {
             traits: HashMap::new(),
             implemented: HashMap::new(),
             modules: HashMap::new(),
-            vm: std::env::var_os("ZSHARPEND_VM").is_some_and(|v| v != "0" && !v.is_empty()),
+            // The bytecode VM is the default engine; `ZSHARPEND_VM=0` (or
+            // `--tree`) runs the tree walker instead.
+            vm: std::env::var_os("ZSHARPEND_VM").is_none_or(|v| v != "0"),
             vm_cache: HashMap::new(),
             vm_stats: (0, 0),
         };
@@ -384,6 +386,11 @@ impl Interp {
             }
         }
         Ok(last)
+    }
+
+    /// A new variable in `env` (the VM's scoped mode).
+    pub(crate) fn declare_var(&mut self, env: &Env, name: &str, v: Value) {
+        self.declare(env, name, v, false);
     }
 
     fn declare(&mut self, env: &Env, name: &str, v: Value, constant: bool) {
