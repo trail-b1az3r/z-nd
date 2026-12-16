@@ -16,6 +16,7 @@ USAGE
         --page <url>        StonedGem host: the page, and a page_load event after Main
         --title <text>      StonedGem host: the page's title
         --seed <n>          seed random() for repeatable runs
+        --vm                run functions on the bytecode VM where it can
   whetstone install <folder>                install a module or extension (it has a module.wtf)
   whetstone uninstall <name>
   whetstone list                            installed modules and extensions
@@ -126,7 +127,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                 }
                 b.bundle
             };
-            let opts = RunOptions { page_url: flag(rest, "--page"), page_title: flag(rest, "--title"), seed: flag(rest, "--seed").and_then(|s| s.parse().ok()) };
+            let opts = RunOptions { page_url: flag(rest, "--page"), page_title: flag(rest, "--title"), seed: flag(rest, "--seed").and_then(|s| s.parse().ok()), vm: rest.iter().any(|a| a == "--vm") };
             let (prog, err) = match bundle.run(&opts) {
                 Ok(p) => (Some(p), None),
                 Err(b) => {

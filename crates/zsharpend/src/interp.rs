@@ -83,6 +83,12 @@ pub struct Interp {
     /// Modules a program can `import` by name: from script extenders (Rust)
     /// or from `.zxx` module sources, as namespaces (maps).
     pub modules: HashMap<String, Value>,
+    /// Run functions on the bytecode VM where it can (see `vm`).
+    pub vm: bool,
+    /// Compiled functions, by definition; `None`: the VM declined it.
+    vm_cache: HashMap<usize, Option<Rc<crate::vm::Code>>>,
+    /// Functions the VM compiled, and the ones it left to the tree walker.
+    pub vm_stats: (usize, usize),
 }
 
 impl Default for Interp {
@@ -111,6 +117,9 @@ impl Interp {
             traits: HashMap::new(),
             implemented: HashMap::new(),
             modules: HashMap::new(),
+            vm: std::env::var_os("ZSHARPEND_VM").is_some_and(|v| v != "0" && !v.is_empty()),
+            vm_cache: HashMap::new(),
+            vm_stats: (0, 0),
         };
         crate::stdlib::install(&mut it);
         it
@@ -148,7 +157,7 @@ impl Interp {
         self.started = Instant::now();
     }
 
-    fn tick(&mut self) -> Flow<()> {
+    pub(crate) fn tick(&mut self) -> Flow<()> {
         self.steps += 1;
         if self.steps > self.limits.steps {
             return Err(Ctrl::Fatal(format!("the script ran out of steps ({} allowed)", self.limits.steps)));
@@ -1010,6 +1019,82 @@ impl Interp {
         None
     }
 
+    pub(crate) fn unary(&mut self, op: &str, v: Value) -> Flow<Value> {
+        Ok(match (op, v) {
+            ("-", Value::Int(i)) => Value::Int(i.checked_neg().ok_or(Ctrl::Throw(Value::str("number too large")))?),
+            ("-", Value::Float(f)) => Value::Float(-f),
+            ("-", Value::Object(o)) => match o.negate(self) {
+                Some(r) => r.map_err(|m| Ctrl::Throw(Value::str(&m)))?,
+                None => return throw(format!("can't negate {}", o.type_name())),
+            },
+            ("!", v) => Value::Bool(!v.truthy()),
+            (_, v) => return throw(format!("can't negate {}", v.type_name())),
+        })
+    }
+
+    /// A variable by name, as an expression would read it.
+    pub(crate) fn load_var(&mut self, name: &str, env: &Env, line: usize) -> Flow<Value> {
+        match self.lookup(name, env) {
+            Some(v) => Ok(v),
+            None => {
+                if self.structs.contains_key(name) {
+                    let n = name.to_string();
+                    return Ok(Value::native(name, move |it, args| it.construct(&n, args)));
+                }
+                throw(format!("line {line}: `{name}` isn't defined"))
+            }
+        }
+    }
+
+    pub(crate) fn assign_var(&mut self, name: &str, v: Value, env: &Env, line: usize) -> Flow<()> {
+        self.assign(&Expr::Var(name.to_string(), line), v, env, line)
+    }
+
+    pub(crate) fn set_index(&mut self, o: Value, i: Value, v: Value, line: usize) -> Flow<()> {
+        match o {
+            Value::List(l) => {
+                let mut l = l.borrow_mut();
+                let n = l.len() as i64;
+                let k = i.as_i64().ok_or(Ctrl::Throw(Value::str("a list index must be a number")))?;
+                let k = if k < 0 { n + k } else { k };
+                if k < 0 || k >= n {
+                    return throw(format!("line {line}: index {k} is outside the list (length {n})"));
+                }
+                l[k as usize] = v;
+                Ok(())
+            }
+            Value::Map(m) => {
+                m.borrow_mut().insert(i.to_string(), v);
+                Ok(())
+            }
+            Value::Object(obj) => match obj.set_index(self, &[Index::At(i)], v) {
+                Some(r) => r.map_err(|m| Ctrl::Throw(Value::str(&format!("line {line}: {m}")))),
+                None => throw(format!("line {line}: can't assign into {}", obj.type_name())),
+            },
+            other => throw(format!("line {line}: can't index into {}", other.type_name())),
+        }
+    }
+
+    pub(crate) fn set_field(&mut self, o: Value, name: &str, v: Value, line: usize) -> Flow<()> {
+        match o {
+            Value::Struct(s) => {
+                let mut s = s.borrow_mut();
+                match s.fields.iter_mut().find(|(k, _)| k == name) {
+                    Some(slot) => {
+                        slot.1 = v;
+                        Ok(())
+                    }
+                    None => throw(format!("line {line}: {} has no field `{name}`", s.name)),
+                }
+            }
+            Value::Map(m) => {
+                m.borrow_mut().insert(name.to_string(), v);
+                Ok(())
+            }
+            other => throw(format!("line {line}: can't set `{name}` on {}", other.type_name())),
+        }
+    }
+
     pub fn eval(&mut self, e: &Expr, env: &Env) -> Flow<Value> {
         self.tick()?;
         Ok(match e {
@@ -1075,16 +1160,7 @@ impl Interp {
             }
             Expr::Unary(op, x) => {
                 let v = self.eval(x, env)?;
-                match (*op, v) {
-                    ("-", Value::Int(i)) => Value::Int(i.checked_neg().ok_or(Ctrl::Throw(Value::str("number too large")))?),
-                    ("-", Value::Float(f)) => Value::Float(-f),
-                    ("-", Value::Object(o)) => match o.negate(self) {
-                        Some(r) => r.map_err(|m| Ctrl::Throw(Value::str(&m)))?,
-                        None => return throw(format!("can't negate {}", o.type_name())),
-                    },
-                    ("!", v) => Value::Bool(!v.truthy()),
-                    (_, v) => return throw(format!("can't negate {}", v.type_name())),
-                }
+                self.unary(op, v)?
             }
             Expr::Binary(op, a, b) => match *op {
                 "&&" => {
@@ -1350,8 +1426,19 @@ impl Interp {
             };
             env.borrow_mut().vars.insert(p.name.clone(), v);
         }
+        let code = if self.vm { self.vm_code(def) } else { None };
         self.depth += 1;
-        let r = self.exec_block(body, &env);
+        let r: Flow<()> = match code {
+            Some(code) => {
+                // parameters move into the VM's slots, in order
+                let args: Vec<Value> = def.params.iter().map(|p| env.borrow().vars.get(&p.name).cloned().unwrap_or(Value::Null)).collect();
+                match crate::vm::run(self, &code, args, &env) {
+                    Ok(v) => Err(Ctrl::Return(v)),
+                    Err(e) => Err(e),
+                }
+            }
+            None => self.exec_block(body, &env),
+        };
         self.depth -= 1;
         let v = match r {
             Ok(()) => Value::Null,
@@ -1362,6 +1449,26 @@ impl Interp {
             Some(t) => self.coerce(t, v, line),
             None => Ok(v),
         }
+    }
+
+    /// The function's bytecode, compiling it the first time.
+    fn vm_code(&mut self, def: &Rc<FuncDef>) -> Option<Rc<crate::vm::Code>> {
+        let key = Rc::as_ptr(def) as usize;
+        if let Some(c) = self.vm_cache.get(&key) {
+            return c.clone();
+        }
+        let c = match crate::vm::compile(def) {
+            Ok(c) => {
+                self.vm_stats.0 += 1;
+                Some(Rc::new(c))
+            }
+            Err(_) => {
+                self.vm_stats.1 += 1;
+                None
+            }
+        };
+        self.vm_cache.insert(key, c.clone());
+        c
     }
 
     pub fn call_method(&mut self, o: Value, name: &str, args: Vec<Value>, line: usize) -> Flow<Value> {
@@ -1422,7 +1529,7 @@ impl Interp {
         })
     }
 
-    fn index(&mut self, o: Value, i: Value) -> Flow<Value> {
+    pub(crate) fn index(&mut self, o: Value, i: Value) -> Flow<Value> {
         Ok(match (&o, &i) {
             (Value::List(l), _) => {
                 let l = l.borrow();
@@ -1487,7 +1594,7 @@ impl Interp {
     }
 
     /// `o[parts]` with slices and several parts (`a[1:3]`, `grid[1, 2]`).
-    fn subscript(&mut self, o: Value, parts: &[Index]) -> Flow<Value> {
+    pub(crate) fn subscript(&mut self, o: Value, parts: &[Index]) -> Flow<Value> {
         if let Value::Object(obj) = &o {
             let obj = obj.clone();
             return match obj.index(self, parts) {

@@ -18,6 +18,7 @@ pub mod program;
 pub mod stdlib;
 pub mod types;
 pub mod value;
+pub mod vm;
 pub mod zsg;
 
 pub use interp::{Interp, Limits};
