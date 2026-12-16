@@ -54,8 +54,9 @@ Reserved only in `.zxx`:
 fn enum trait loop elif switch case mut from None True False
 ```
 
-`as`, `is`, `default` and type names (`int`, `text`, …) are not reserved;
-they are recognised by position.
+`as`, `is`, `default`, `cng` and type names (`int`, `text`, …) are not
+reserved; they are recognised by position (`cng` only as `cng(…) [`, so a
+function called `cng` still works).
 
 ## Declarations
 
@@ -97,8 +98,26 @@ A declaration with a type and no value gets that type's zero: `0`, `0.0`,
 `for x in iterable { }`, `for i, v in list { }`, `for (k, v) in items(m) { }`,
 `match v { pattern => expr|block, … }`, `switch v { case 1: …; case 2...5: …;
 case 6, 7: …; default: … }` (.zxx), `try { } catch e { }`, `throw expr`,
-`return [expr]`, `break`, `continue`, and expression statements. Assignment
+`return [expr]`, `break`, `continue`, `cng(watched) [items]`, and expression
+statements. Assignment
 operators: `= += -= *= /= %=`, also to `a[i]`, `a[i:j]` and `a.field`.
+
+### cng
+
+`cng(watched) [items]` runs its items when `watched` differs from what it was
+the last time this statement ran (the first run counts as a change); when
+`watched` is a bool, they run whenever it is true. Items are separated by
+commas (newlines allowed) and are either `name = expr`, an assignment, or
+`name: ~~~`, which keeps `name` at its last value (`name` must exist). Each
+`cng` statement keeps its own memory, so the same code reached twice reacts
+once per change:
+
+```
+cng(x) [x: ~~~, y = x^2]
+```
+
+It is the same as `if cng_changed(site, x) { y = x ** 2 }`, where `site`
+names that statement.
 
 In `.zxx`, a statement that is only a string (`"Hello\n";`) prints it, and
 `"fmt", args…;` prints with `printf` formatting (HolyC). A bare function name
@@ -120,7 +139,7 @@ Precedence, loosest first. Binary operators are left-associative unless noted.
 | 8 | `a..b` (half-open), `a..=b` (not associative) |
 | 9 | `+`, `-` |
 | 10 | `*`, `/`, `%`, `@` (.zxx, matrices) |
-| 11 | `**` (right-associative; binds *looser* than unary minus: `-2 ** 2` is `4`) |
+| 11 | `**` or `^` (the same operator; right-associative; binds *looser* than unary minus: `-2 ** 2` and `-2^2` are `4`) |
 | 12 | unary `-`, `!`, `not` |
 | 13 | postfix: call `f(…)`, index/slice `a[i]`, `a[i:j:k]`, `a[i, j]`, field `.x`, method `.m(…)`, optional chaining `?.`, error propagation `expr?` (.zxx), `Enum::Variant` |
 
@@ -130,6 +149,17 @@ Primary expressions: literals, names, `[list]`, `{ key: value }` maps,
 `(a, b)` tuples, `Name { field: value }` struct literals, `|args| expr` and
 `func(args) { body }` lambdas, `match` as an expression, list and map
 comprehensions (`[x * x for x in xs if c]`, `{ k: v for k in xs }`, .zxx).
+
+`~~~` (all dialects) is a primary expression in two forms:
+
+* `~~~(value)` rounds to the nearest whole number (`round(value)`);
+  `~~~(value, digits)` keeps `digits` decimals (`round(value, digits)`).
+* `~~~-D:R:min,max` is a random value with at most `D` decimals (an int when
+  `D` is 0), made by rule `R`: `rand_value(D, R, min, max)`. `D` and `R` are
+  integer literals; `min` and `max` are unary expressions, so `-500` and
+  names work. `~~~:R:min,max` leaves out `-D` and gives whole numbers. Rule
+  `1` picks uniformly from `min` to `max`, both included; other rules are an
+  error for now. Example: `new_var = ~~~-2:1:-500,750`.
 
 Patterns in `match`: literals, ranges `1..5`, alternatives `a | b`, `_`,
 `Some(x)`, `Ok(x)` / `Err(e)`, and enum variants with bindings `Rect(w, h)`.
