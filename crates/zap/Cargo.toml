@@ -1,16 +1,21 @@
 [package]
 name = "zap"
-description = "ZAP: Zsharpend local-first package manager"
+description = "ZAP: the Zsharpend package and project tool"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[lib]
+name = "zap"
+path = "src/lib.rs"
+
 [[bin]]
 name = "zap"
 path = "src/main.rs"
 
 [dependencies]
+whetstone = { path = "../whetstone" }
 serde = { workspace = true }
 serde_json = { workspace = true }

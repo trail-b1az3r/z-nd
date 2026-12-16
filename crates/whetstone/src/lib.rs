@@ -130,6 +130,10 @@ impl Project {
                 if let Some(entry) = std::fs::read_to_string(folder.join("module.wtf")).ok().and_then(|t| wtf::parse_module(&t, "module.wtf").ok()).map(|m| m.module.entry) {
                     return folder.join(entry);
                 }
+                // a ZAP package: the entry its zap.json names
+                if let Some(entry) = zap_entry(&folder) {
+                    return folder.join(entry);
+                }
             }
             folder.join(rest)
         };
@@ -327,6 +331,7 @@ impl Bundle {
         let host = self.host.clone();
         let page = (opts.page_url.clone().unwrap_or_else(|| "https://example.com/".into()), opts.page_title.clone().unwrap_or_else(|| "Example".into()));
         let seed = opts.seed;
+        let vm = opts.vm;
         Program::load_with(
             &self.entry,
             &read,
@@ -334,6 +339,9 @@ impl Bundle {
                 install_host(it, &host, page);
                 if let Some(s) = seed {
                     it.seed(s);
+                }
+                if vm {
+                    it.vm = true;
                 }
             },
             Options { extenders: &ext_refs, extensions: self.extensions.clone() },
@@ -370,6 +378,9 @@ pub struct RunOptions {
     pub page_url: Option<String>,
     pub page_title: Option<String>,
     pub seed: Option<u64>,
+    /// Run functions on the bytecode VM where it can (the rest stay on the
+    /// tree walker). Also on when `ZSHARPEND_VM=1` is set.
+    pub vm: bool,
 }
 
 /// The canvas a program left in `canvas` or `screen`, as PNG.
@@ -378,6 +389,14 @@ pub fn canvas_png(p: &Program) -> Option<Vec<u8>> {
         Some(Value::Object(o)) => o.as_any().downcast_ref::<zsharpend::canvas::Canvas>().and_then(|c| c.png().ok()),
         _ => None,
     })
+}
+
+/// The entry a ZAP package's `zap.json` names (a relative path inside it).
+pub fn zap_entry(folder: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(folder.join("zap.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let e = v.get("entry")?.as_str()?.to_string();
+    (!e.starts_with('/') && !e.split('/').any(|p| p == "..")).then_some(e)
 }
 
 // ── Installing ─────────────────────────────────────────────────────────
