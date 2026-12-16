@@ -613,6 +613,45 @@ pub fn regex_match(pattern: &str, text: &str) -> Result<Option<Vec<String>>, Str
     }
 }
 
+/// The first POSIX extended regex match in `text` at or after character
+/// `from`: (start, end) in characters, and the groups' texts.
+pub fn regex_find(pattern: &str, text: &str, from: usize, icase: bool) -> Result<Option<(usize, usize, Vec<String>)>, String> {
+    let byte_from = text.char_indices().nth(from).map(|(b, _)| b).unwrap_or(text.len());
+    let rest = &text[byte_from..];
+    let (Ok(cp), Ok(ct)) = (std::ffi::CString::new(pattern), std::ffi::CString::new(rest)) else {
+        return Err("os.regex_find: text contains a NUL".into());
+    };
+    unsafe {
+        let mut re: libc::regex_t = std::mem::zeroed();
+        let flags = libc::REG_EXTENDED | if icase { libc::REG_ICASE } else { 0 };
+        if libc::regcomp(&mut re, cp.as_ptr(), flags) != 0 {
+            return Err(format!("os.regex_find: bad pattern {pattern:?}"));
+        }
+        let mut m: [libc::regmatch_t; 10] = std::mem::zeroed();
+        // not at the start of a line when searching from the middle
+        let eflags = if byte_from > 0 { libc::REG_NOTBOL } else { 0 };
+        let rc = libc::regexec(&re, ct.as_ptr(), m.len(), m.as_mut_ptr(), eflags);
+        libc::regfree(&mut re);
+        if rc != 0 {
+            return Ok(None);
+        }
+        let bytes = rest.as_bytes();
+        let chars = |b: usize| rest[..b].chars().count();
+        let mut groups = vec![];
+        for g in m.iter() {
+            if g.rm_so < 0 {
+                groups.push(String::new());
+                continue;
+            }
+            groups.push(String::from_utf8_lossy(&bytes[g.rm_so as usize..g.rm_eo as usize]).into_owned());
+        }
+        while groups.last().is_some_and(|g| g.is_empty()) && groups.len() > 1 {
+            groups.pop();
+        }
+        Ok(Some((from + chars(m[0].rm_so as usize), from + chars(m[0].rm_eo as usize), groups)))
+    }
+}
+
 /// Is `path` a compiled program (ELF or Mach-O) rather than a script?
 pub fn is_native_binary(path: &str) -> bool {
     let mut m = [0u8; 4];
@@ -625,7 +664,58 @@ pub fn is_native_binary(path: &str) -> bool {
 
 // ---------------------------------------------------------------- files
 
+/// `@(a|b)`-style group at the start of `pat`: (kind, alternatives, rest).
+fn ext_group(pat: &[char]) -> Option<(char, Vec<Vec<char>>, &[char])> {
+    let kind = *pat.first()?;
+    if !matches!(kind, '@' | '?' | '*' | '+' | '!') || pat.get(1) != Some(&'(') {
+        return None;
+    }
+    let mut depth = 0;
+    let mut alts = vec![vec![]];
+    for (i, &c) in pat.iter().enumerate().skip(1) {
+        match c {
+            '(' => {
+                depth += 1;
+                if depth == 1 {
+                    continue;
+                }
+            }
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((kind, alts, &pat[i + 1..]));
+                }
+            }
+            '|' if depth == 1 => {
+                alts.push(vec![]);
+                continue;
+            }
+            _ => {}
+        }
+        alts.last_mut()?.push(c);
+    }
+    None
+}
+
+fn any_alt(alts: &[Vec<char>], s: &[char]) -> bool {
+    alts.iter().any(|a| glob_match(a, s))
+}
+
+/// `*(alts)rest` against `s`: zero or more alternatives, then the rest.
+fn ext_star(alts: &[Vec<char>], rest: &[char], s: &[char]) -> bool {
+    glob_match(rest, s) || (1..=s.len()).any(|i| any_alt(alts, &s[..i]) && ext_star(alts, rest, &s[i..]))
+}
+
 fn glob_match(pat: &[char], s: &[char]) -> bool {
+    if let Some((kind, alts, rest)) = ext_group(pat) {
+        return match kind {
+            '@' => (0..=s.len()).any(|i| any_alt(&alts, &s[..i]) && glob_match(rest, &s[i..])),
+            '?' => glob_match(rest, s) || (0..=s.len()).any(|i| any_alt(&alts, &s[..i]) && glob_match(rest, &s[i..])),
+            '*' => ext_star(&alts, rest, s),
+            '+' => (1..=s.len()).any(|i| any_alt(&alts, &s[..i]) && ext_star(&alts, rest, &s[i..])),
+            _ => (0..=s.len()).any(|i| !any_alt(&alts, &s[..i]) && glob_match(rest, &s[i..])),
+        };
+    }
     match pat.first() {
         None => s.is_empty(),
         Some('*') => (0..=s.len()).any(|i| glob_match(&pat[1..], &s[i..])),
@@ -658,11 +748,29 @@ fn glob_match(pat: &[char], s: &[char]) -> bool {
     }
 }
 
-/// Shell-style `*`, `?`, `[...]` matching.
+/// Shell-style `*`, `?`, `[...]` matching, with bash's extended groups:
+/// `@(a|b)` one of, `?(..)` zero or one, `*(..)` any number, `+(..)` one or
+/// more, `!(..)` anything but.
 pub fn fnmatch(pattern: &str, s: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = s.chars().collect();
     glob_match(&p, &t)
+}
+
+#[cfg(test)]
+mod glob_tests {
+    use super::fnmatch;
+    #[test]
+    fn extended_groups() {
+        assert!(fnmatch("@(foo|bar)", "bar"));
+        assert!(!fnmatch("@(foo|bar)", "baz"));
+        assert!(fnmatch("*.@(jpg|png)", "a.png"));
+        assert!(fnmatch("?(x)y", "y") && fnmatch("?(x)y", "xy") && !fnmatch("?(x)y", "xxy"));
+        assert!(fnmatch("*(ab)c", "ababc") && fnmatch("*(ab)c", "c"));
+        assert!(fnmatch("+(ab)c", "abc") && !fnmatch("+(ab)c", "c"));
+        assert!(fnmatch("!(foo)", "bar") && !fnmatch("!(foo)", "foo"));
+        assert!(fnmatch("a*[0-9]", "abc7") && fnmatch("*", ""));
+    }
 }
 
 fn has_magic(s: &str) -> bool {
@@ -1041,6 +1149,22 @@ fn module(args: Vec<String>) -> Value {
             Ok(Value::Null)
         }),
         f("pending_signals", |_, _| Ok(Value::list(pending_signals().into_iter().map(Value::Int).collect()))),
+        f("regex_find", |_, a| {
+            let p = need_str(&a, 0, "regex_find")?;
+            let t = arg_str(&a, 1).unwrap_or_default();
+            let from = a.get(2).and_then(|v| v.as_i64()).unwrap_or(0).max(0) as usize;
+            let icase = a.get(3).is_some_and(|v| v.truthy());
+            Ok(match regex_find(&p, &t, from, icase)? {
+                Some((s, e, g)) => {
+                    let mut m = BTreeMap::new();
+                    m.insert("start".to_string(), Value::Int(s as i64));
+                    m.insert("end".to_string(), Value::Int(e as i64));
+                    m.insert("groups".to_string(), list_of(g));
+                    Value::map(m)
+                }
+                None => Value::Null,
+            })
+        }),
         f("regex", |_, a| {
             let p = need_str(&a, 0, "regex")?;
             let t = arg_str(&a, 1).unwrap_or_default();

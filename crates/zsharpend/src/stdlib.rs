@@ -447,7 +447,16 @@ pub fn builtin(name: &str) -> Option<Value> {
         "chars" => f(name, |_, a| Ok(Value::list(text(&a, 0).chars().map(|c| Value::str(&c.to_string())).collect()))),
         "index_of" => f(name, |_, a| match arg(&a, 0) {
             Value::List(l) => Ok(Value::Int(l.borrow().iter().position(|x| x.equals(&arg(&a, 1))).map(|i| i as i64).unwrap_or(-1))),
-            v => Ok(Value::Int(v.to_string().find(&text(&a, 1)).map(|i| i as i64).unwrap_or(-1))),
+            v => {
+                // character positions, like indexing and slicing; an optional
+                // third argument is where to start looking
+                let s = v.to_string();
+                let from = a.get(2).and_then(|x| x.as_i64()).unwrap_or(0).max(0) as usize;
+                let Some((b, _)) = s.char_indices().nth(from).or((from == s.chars().count()).then_some((s.len(), ' '))) else {
+                    return Ok(Value::Int(-1));
+                };
+                Ok(Value::Int(s[b..].find(&text(&a, 1)).map(|i| (from + s[b..b + i].chars().count()) as i64).unwrap_or(-1)))
+            }
         }),
         "repeat" => f(name, |it, a| {
             let (s, n) = (text(&a, 0), int(&a, 1, "repeat")?.max(0) as usize);
