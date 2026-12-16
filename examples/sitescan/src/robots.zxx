@@ -1,0 +1,64 @@
+// robots.txt (RFC 9309), as far as one question needs it: may this agent
+// fetch "/"?
+//
+// Groups start with one or more `User-agent:` lines; the group naming our
+// agent applies, else the `*` group, else nothing (everything allowed). In
+// that group the longest matching rule wins, and `Allow` wins a tie.
+
+// Does robots.txt rule path `rule` match the path "/"?
+fn rule_matches_home(rule) {
+    var r = rule.replace("*", "")
+    if r.ends_with("$") { r = r[:-1] }
+    return r == "/" or r == ""
+}
+
+fn groups(text) {
+    var out = []
+    var cur = null
+    var last_was_agent = false
+    for raw in split(text.replace("\r", ""), "\n") {
+        var line = raw
+        let hash = index_of(line, "#")
+        if hash >= 0 { line = line[:hash] }
+        let colon = index_of(line, ":")
+        if colon < 0 { continue }
+        let key = lower(trim(line[:colon]))
+        let value = trim(line[colon + 1:])
+        if key == "user-agent" {
+            if cur == null or !last_was_agent {
+                cur = { agents: [], rules: [] }
+                out.push(cur)
+            }
+            cur.agents.push(lower(value))
+            last_was_agent = true
+        } elif key == "allow" or key == "disallow" {
+            last_was_agent = false
+            if cur != null { cur.rules.push({ allow: key == "allow", path: value }) }
+        } else {
+            last_was_agent = false
+        }
+    }
+    return out
+}
+
+// Whether `agent` (a product token such as "sitescan") may fetch "/".
+fn allows_home(text, agent) {
+    let gs = groups(text)
+    let me = lower(agent)
+    var chosen = [g for g in gs if any([a != "*" and a != "" and me.contains(a) for a in g.agents])]
+    if len(chosen) == 0 { chosen = [g for g in gs if "*" in g.agents] }
+    var best = -1
+    var allowed = true
+    for g in chosen {
+        for r in g.rules {
+            // `Disallow:` with no path allows everything
+            if r.path == "" or !rule_matches_home(r.path) { continue }
+            let n = len(r.path)
+            if n > best or (n == best and r.allow) {
+                best = n
+                allowed = r.allow
+            }
+        }
+    }
+    return allowed
+}

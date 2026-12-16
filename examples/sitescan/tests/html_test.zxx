@@ -1,0 +1,17 @@
+import "../src/html.zxx"
+
+let page = "<!DOCTYPE html>\n<HTML lang=\"en-GB\" class=x><head>\n<meta charset=UTF-8>\n<title>\n  Tea &amp; Toast |\n Home</title>\n<meta name=\"description\" content='Fresh &quot;tea&quot; daily'>\n<meta property=\"og:description\" content=\"ignored\">\n<META NAME=generator CONTENT=\"WordPress 6.4\">\n<metadata name=description content=no>\n</head><body><a href=/a>a</a> <a\nhref=/b>b</a> <abbr>x</abbr> <A HREF=/c>c</A></body></HTML>"
+let f = page_facts(page)
+assert(f.title == "Tea & Toast | Home", "title: " + f.title)
+assert(f.description == "Fresh \"tea\" daily", "description: " + f.description)
+assert(f.generator == "WordPress 6.4", "generator: " + f.generator)
+assert(f.lang == "en-gb", "lang: " + f.lang)
+assert(f.charset == "utf-8", "charset: " + f.charset)
+assert(f.links == 3, "links: " + str(f.links))
+
+// og fallbacks, a missing head and no title
+let g = page_facts("<html><meta property=og:title content=\"From OG\"><meta property=og:description content=\"OG text\"><body>hi")
+assert(g.title == "From OG" and g.description == "OG text" and g.lang == "" and g.links == 0, "fallbacks")
+assert(clean_text("  a\n\n b   c ") == "a b c", "whitespace")
+assert(len(clean_text("x" * 300)) == 200, "truncated")
+Printl("ok")
