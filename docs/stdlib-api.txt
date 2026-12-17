@@ -206,6 +206,7 @@ os.dup
 os.dup2
 os.environ
 os.ewrite
+os.exec
 os.exit
 os.flush
 os.fnmatch
@@ -240,6 +241,7 @@ os.realpath
 os.reap
 os.regex
 os.regex_find
+os.rlimit
 os.run
 os.setenv
 os.sleep_ms
@@ -247,6 +249,7 @@ os.stat
 os.term_size
 os.time_ms
 os.trap
+os.umask
 os.unsetenv
 os.user
 os.wait

@@ -262,6 +262,69 @@ fn char_width(c: char) -> usize {
 
 // ---------------------------------------------------------------- processes
 
+/// Replaces this process with a program (`execvp`); returns only on failure.
+fn exec_program(argv: &[String]) -> String {
+    if argv.is_empty() {
+        return "os.exec: no program".into();
+    }
+    let Ok(cargs) = argv.iter().map(|a| std::ffi::CString::new(a.as_str())).collect::<Result<Vec<_>, _>>() else {
+        return "os.exec: argument holds a NUL byte".into();
+    };
+    let mut ptrs: Vec<*const libc::c_char> = cargs.iter().map(|c| c.as_ptr()).collect();
+    ptrs.push(std::ptr::null());
+    let _ = set_raw(false);
+    sig_default_in_child();
+    unsafe {
+        libc::execvp(ptrs[0], ptrs.as_ptr());
+    }
+    let e = std::io::Error::last_os_error();
+    unsafe {
+        // still the shell: take back its signal handling
+        if interactive() {
+            for s in [libc::SIGINT, libc::SIGQUIT, libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU] {
+                libc::signal(s, libc::SIG_IGN);
+            }
+        }
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
+    format!("{}: {e}", argv[0])
+}
+
+fn rlimit_resource(name: &str) -> Option<i32> {
+    Some(match name {
+        "core" => libc::RLIMIT_CORE as i32,
+        "cpu" => libc::RLIMIT_CPU as i32,
+        "data" => libc::RLIMIT_DATA as i32,
+        "fsize" => libc::RLIMIT_FSIZE as i32,
+        "nofile" => libc::RLIMIT_NOFILE as i32,
+        "stack" => libc::RLIMIT_STACK as i32,
+        "as" => libc::RLIMIT_AS as i32,
+        "nproc" => libc::RLIMIT_NPROC as i32,
+        "memlock" => libc::RLIMIT_MEMLOCK as i32,
+        "rss" => libc::RLIMIT_RSS as i32,
+        _ => return None,
+    })
+}
+
+fn rlim_value(v: libc::rlim_t) -> Value {
+    if v == libc::RLIM_INFINITY {
+        Value::Int(-1)
+    } else {
+        Value::Int(v as i64)
+    }
+}
+
+fn rlim_arg(v: Option<&Value>, keep: libc::rlim_t) -> Result<libc::rlim_t, String> {
+    match v {
+        None | Some(Value::Null) => Ok(keep),
+        Some(x) => match x.as_i64() {
+            Some(n) if n < 0 => Ok(libc::RLIM_INFINITY),
+            Some(n) => Ok(n as libc::rlim_t),
+            None => Err("os.rlimit: limits must be whole numbers (-1 for unlimited)".into()),
+        },
+    }
+}
+
 fn sig_default_in_child() {
     unsafe {
         for s in [libc::SIGINT, libc::SIGQUIT, libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU, libc::SIGPIPE, libc::SIGCHLD] {
@@ -1052,6 +1115,44 @@ fn module(args: Vec<String>) -> Value {
             std::process::exit(a.first().and_then(|v| v.as_i64()).unwrap_or(0) as i32)
         }),
         f("pid", |_, _| Ok(Value::Int(std::process::id() as i64))),
+        f("exec", |it, a| {
+            flush_output(it);
+            let _ = std::io::stdout().flush();
+            let argv = a.first().map(str_list).unwrap_or_default();
+            Ok(Value::str(&exec_program(&argv)))
+        }),
+        f("umask", |_, a| {
+            // the current mask; with an argument, sets it and returns the old one
+            let old = unsafe { libc::umask(0o022) };
+            let new = match a.first() {
+                None | Some(Value::Null) => old,
+                Some(v) => v.as_i64().ok_or("os.umask: the mask must be a number")? as libc::mode_t,
+            };
+            unsafe {
+                libc::umask(new);
+            }
+            Ok(Value::Int(old as i64))
+        }),
+        f("rlimit", |_, a| {
+            let name = need_str(&a, 0, "rlimit")?;
+            let Some(res) = rlimit_resource(&name) else {
+                return Err(format!("os.rlimit: unknown resource {name:?}"));
+            };
+            let mut r: libc::rlimit = unsafe { std::mem::zeroed() };
+            if unsafe { libc::getrlimit(res as _, &mut r) } != 0 {
+                return Err(format!("os.rlimit: {}", std::io::Error::last_os_error()));
+            }
+            if a.len() <= 1 {
+                return Ok(map_of(vec![("soft", rlim_value(r.rlim_cur)), ("hard", rlim_value(r.rlim_max))]));
+            }
+            let soft = rlim_arg(a.get(1), r.rlim_cur)?;
+            let hard = rlim_arg(a.get(2), r.rlim_max)?;
+            let n = libc::rlimit { rlim_cur: soft, rlim_max: hard };
+            if unsafe { libc::setrlimit(res as _, &n) } != 0 {
+                return Ok(Value::str(&std::io::Error::last_os_error().to_string()));
+            }
+            Ok(Value::Null)
+        }),
         // low-level process plumbing, for running shell code concurrently
         f("fork", |it, _| {
             flush_output(it);

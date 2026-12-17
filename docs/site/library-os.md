@@ -105,6 +105,15 @@ The program's arguments (what followed `--`).
 ::: function os.pid()
 This process's id.
 :::
+::: function os.exec(argv)
+Replaces this program with another (`execvp`): `argv` is the command and its arguments, looked up on `$PATH`. It returns only if that failed, with the error message; the terminal is back in normal mode either way.
+:::
+::: function os.umask(mask=null)
+The file-creation mask, as a number (octal 022 is 18). With a mask, sets it and returns the old one.
+:::
+::: function os.rlimit(resource, soft=null, hard=null)
+A resource limit (`"core"`, `"cpu"`, `"data"`, `"fsize"`, `"nofile"`, `"stack"`, `"as"`, `"nproc"`, `"memlock"`, `"rss"`) as `{soft, hard}`, with -1 for unlimited. With limits (-1 for unlimited, `null` to keep one), sets them and returns an error message or `null`.
+:::
 
 ## Files
 
