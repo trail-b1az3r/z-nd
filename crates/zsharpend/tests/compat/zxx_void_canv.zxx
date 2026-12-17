@@ -1,0 +1,22 @@
+// void:Name:[cond] skips calls while cond holds; canv draws a text grid.
+let lives = 3
+
+fn Shoot() {
+    lives -= 1
+    Printl("shot, lives", lives)
+}
+
+void:Shoot:[lives <= 1]
+
+fn Main() {
+    for i in 0..4 { Shoot() }
+    Printl("lives left", lives)
+    canv("size", 7, 3)
+    canv("put", 0, 0, "+-----+")
+    canv("put", 0, 1, "|  ★  |\n+-----+")
+    canv("show")
+    canv("clear")
+    canv("put", 2, 1, "ok")
+    canv("show")
+    Printl(canv("width"), canv("height"))
+}

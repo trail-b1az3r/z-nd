@@ -96,6 +96,9 @@ pub enum Stmt {
     Bare(Expr, usize),
     /// HolyC `switch` (no fall-through; `break` leaves it).
     Switch { value: Expr, cases: Vec<Case>, default: Option<Vec<Stmt>>, line: usize },
+    /// `void:Name:[cond]`: from here on, calls to the function `Name`
+    /// (which mustn't have run yet) are skipped while `cond` is true.
+    Void { func: String, cond: Expr, line: usize },
 }
 
 #[derive(Clone, Debug, PartialEq)]

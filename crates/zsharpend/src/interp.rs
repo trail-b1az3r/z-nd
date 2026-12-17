@@ -91,6 +91,16 @@ pub struct Interp {
     pub vm_stats: (usize, usize),
     /// What each `cng(…)` saw last time (by site).
     pub cng_last: HashMap<String, String>,
+    /// The terminal canvas `canv(…)` draws on.
+    pub term: crate::stdlib::TermCanvas,
+    /// Running in a real terminal (`whetstone run`): `canv("show")` writes
+    /// frames out at once and `canv("sleep", ms)` waits. Off (the default,
+    /// and in the sandbox) frames go to `output` and sleeps are skipped.
+    pub live: bool,
+    /// `void:Name:[cond]` guards: function name → (condition, where it was set).
+    pub voids: HashMap<String, Vec<(Expr, Env)>>,
+    /// Names of the script functions that have been called.
+    pub ran: std::collections::HashSet<String>,
 }
 
 impl Default for Interp {
@@ -125,6 +135,10 @@ impl Interp {
             vm_cache: HashMap::new(),
             vm_stats: (0, 0),
             cng_last: HashMap::new(),
+            term: Default::default(),
+            live: false,
+            voids: HashMap::new(),
+            ran: Default::default(),
         };
         crate::stdlib::install(&mut it);
         it
@@ -810,6 +824,16 @@ impl Interp {
                 }
                 Ok(())
             }
+            Stmt::Void { func, cond, line } => {
+                if !matches!(self.lookup(func, env), Some(Value::Func(_))) {
+                    return throw(format!("line {line}: void: `{func}` isn't a function"));
+                }
+                if self.ran.contains(func) {
+                    return throw(format!("line {line}: void: `{func}` has already run (void it before its first call)"));
+                }
+                self.voids.entry(func.clone()).or_default().push((cond.clone(), env.clone()));
+                Ok(())
+            }
             Stmt::Switch { value, cases, default, .. } => {
                 let v = self.eval(value, env)?;
                 let mut body = None;
@@ -1481,6 +1505,18 @@ impl Interp {
             return Err(Ctrl::Fatal(format!("calls nested deeper than {} (runaway recursion?)", self.limits.depth)));
         }
         let def = &c.def;
+        if !self.voids.is_empty() {
+            if let Some(guards) = self.voids.get(&def.name).cloned() {
+                for (cond, env) in &guards {
+                    if self.eval(cond, env)?.truthy() {
+                        return Ok(Value::Null);
+                    }
+                }
+            }
+        }
+        if !self.ran.contains(&def.name) {
+            self.ran.insert(def.name.clone());
+        }
         let Some(body) = &def.body else { return throw(format!("`{}` is only declared", def.name)) };
         let env = new_scope(Some(c.env.clone()));
         let mut args = args.into_iter();

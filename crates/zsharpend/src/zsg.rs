@@ -512,7 +512,7 @@ impl Module {
                     out.push_str(&format!("{pad}}}\n"));
                 }
                 Stmt::Throw(_, l) | Stmt::Try { line: l, .. } => return Err(format!("line {l}: throw/try aren't available on the GPU")),
-                Stmt::Destructure { line, .. } | Stmt::Print { line, .. } | Stmt::Bare(_, line) | Stmt::Switch { line, .. } => {
+                Stmt::Destructure { line, .. } | Stmt::Print { line, .. } | Stmt::Bare(_, line) | Stmt::Switch { line, .. } | Stmt::Void { line, .. } => {
                     return Err(format!("line {line}: that statement isn't available on the GPU"))
                 }
             }

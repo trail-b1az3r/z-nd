@@ -28,6 +28,7 @@ zap new hello && cd hello && zap run
 | [`zsharpend-3d`](crates/zsharpend-3d) | The `gfx3d` script extender. |
 | [`zsharpend-os`](crates/zsharpend-os) | The `os` script extender: terminal, processes, files and environment, for programs that leave the sandbox. |
 | [`whetstone`](crates/whetstone) | The compiler and the `whetstone` command. |
+| [`wpp`](crates/wpp) | Wetstone plus plus, the optional native compiler and the `wpp` command: a project's `.wtf` plus a `.cps` (compiler plus script) to a `.zzz` x86-64 Linux executable. |
 | [`zap`](crates/zap) | The package tool and the `zap` command. |
 | [`zsharpend-docs`](crates/zsharpend-docs) | Builds the documentation site from [`docs/site/`](docs/site), running every example. |
 
@@ -41,6 +42,6 @@ The evolution plan for a less Rust-shaped language, runtime-interpreted types, a
 
 ## Status
 
-Whetstone checks and bundles programs and runs them on Zsharpend's bytecode VM; `--tree` runs them on the tree-walking interpreter instead. It doesn't generate machine code. The standard library's names are frozen in [docs/stdlib-api.txt](docs/stdlib-api.txt), and the self-hosted pieces, a lexer and a parser written in Zsharpend that match the Rust ones exactly, live in [selfhost/](selfhost). Progress is in [the roadmap](docs/native-language-roadmap.md). Script extenders are compiled into the host (Rust can't safely load native plugins at run time). StonedGem's browser runtime loads Z#++ scripts today; `.zxx` scripts need it built with this crate, which has the same API.
+Whetstone checks and bundles programs and runs them on Zsharpend's bytecode VM; `--tree` runs them on the tree-walking interpreter instead. For machine code, the optional second compiler [wpp](docs/site/wpp.md) builds a project's `.wtf` with a `.cps` into a standalone `.zzz` executable (x86-64 Linux, a growing subset of the language). The standard library's names are frozen in [docs/stdlib-api.txt](docs/stdlib-api.txt), and the self-hosted pieces, a lexer and a parser written in Zsharpend that match the Rust ones exactly, live in [selfhost/](selfhost). Progress is in [the roadmap](docs/native-language-roadmap.md). Script extenders are compiled into the host (Rust can't safely load native plugins at run time). StonedGem's browser runtime loads Z#++ scripts today; `.zxx` scripts need it built with this crate, which has the same API.
 
 MIT licensed. Zsharpend grew from Z#++ (StonedGem) and [Z#](https://github.com/sam-astro/Z-Sharp) by Sam-astro.

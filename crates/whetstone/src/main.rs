@@ -128,7 +128,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                 }
                 b.bundle
             };
-            let opts = RunOptions { page_url: flag(rest, "--page"), page_title: flag(rest, "--title"), seed: flag(rest, "--seed").and_then(|s| s.parse().ok()), vm: rest.iter().any(|a| a == "--vm"), tree: rest.iter().any(|a| a == "--tree") };
+            let opts = RunOptions { page_url: flag(rest, "--page"), page_title: flag(rest, "--title"), seed: flag(rest, "--seed").and_then(|s| s.parse().ok()), vm: rest.iter().any(|a| a == "--vm"), tree: rest.iter().any(|a| a == "--tree"), live: true };
             let (prog, err) = match bundle.run(&opts) {
                 Ok(p) => (Some(p), None),
                 Err(b) => {

@@ -542,6 +542,7 @@ impl Compiler {
             Stmt::Destructure { .. } => return self.delegate_stmt(s, "unpacking into existing names"),
             Stmt::Print { .. } => return self.delegate_stmt(s, "HolyC print statement"),
             Stmt::Switch { .. } => return self.delegate_stmt(s, "switch"),
+            Stmt::Void { .. } => return self.delegate_stmt(s, "void"),
         }
         Ok(())
     }

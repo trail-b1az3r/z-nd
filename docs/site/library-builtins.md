@@ -28,6 +28,36 @@ Writes `values` with a printf-style `format` (see [printing statements](referenc
 Returns the formatted text instead of writing it.
 :::
 
+::: function canv(op, args...)
+A character canvas for terminal apps: draw text, ASCII art and symbols into a grid, then redraw it in place for TUIs and animations. The first argument says what to do:
+
+| Call | Does |
+|---|---|
+| `canv("size", w, h)` | Make the grid `w` by `h` cells (up to 500 by 200) and clear it. It starts 80 by 24. |
+| `canv("clear")` | Fill every cell with a space. |
+| `canv("put", x, y, text)` | Write `text` from column `x`, row `y`, one character per cell; a `\n` moves to the next row at column `x`. Anything off the grid is left out. |
+| `canv("show")` | Draw the grid: the cursor goes home (`ESC[H`), then every row. |
+| `canv("sleep", ms)` | Wait `ms` milliseconds between frames. |
+| `canv("width")`, `canv("height")` | The grid's size. |
+| `canv("begin")`, `canv("end")` | Hide the cursor and clear the screen; show the cursor again. |
+
+`whetstone run` draws each frame as it's shown and really sleeps. Embedded or sandboxed, frames are added to the output and sleeps are skipped. A program built with [wpp](wpp.md) draws and sleeps natively.
+
+```zxx
+fn Main() {
+    canv("begin")
+    canv("size", 20, 3)
+    for x in 0..16 {
+        canv("clear")
+        canv("put", x, 1, "><>")
+        canv("show")
+        canv("sleep", 80)
+    }
+    canv("end")
+}
+```
+:::
+
 ## Conversion and inspection
 
 ::: function str(x)

@@ -20,6 +20,7 @@ library-canvas.md
 # Whetstone
 whetstone.md
 wtf.md
+wpp.md
 # Extending and Embedding
 extending.md
 embedding.md

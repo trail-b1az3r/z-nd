@@ -92,6 +92,27 @@ fn Main() {
 
 Cases don't fall through to the next one; `break` leaves the `switch` early.
 
+## void: stop a function from running
+
+`void:Name:[condition]` stops the function `Name` from running while the condition holds. Once the statement has run, every call to `Name` checks the condition first; while it's true, the call does nothing and gives `null`. The function mustn't have run before its `void`, or the program stops with an error.
+
+```zxx run
+let ammo = 3
+
+fn Fire() {
+    ammo -= 1
+    Printl("bang, ammo", ammo)
+}
+
+void:Fire:[ammo == 0]
+
+fn Main() {
+    for i in 0..5 { Fire() }
+}
+```
+
+The condition is checked again at every call, so it can stop being true. A program built with [wpp](wpp.md) may only use top-level variables and functions in the condition.
+
 ## Printing statements
 
 A string literal alone prints it, without a line break. With values after it, it's a printf format:
