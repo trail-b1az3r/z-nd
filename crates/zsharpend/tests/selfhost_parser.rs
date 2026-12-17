@@ -102,6 +102,7 @@ fn sx_stmt(s: &Stmt) -> String {
         Stmt::Destructure { names, value, declare, line } => sx("destructure", vec![sx("names", names.iter().map(|n| q(n)).collect()), sx_expr(value), b(*declare).into(), line.to_string()]),
         Stmt::Print { fmt, args, line } => sx("print", vec![sx_expr(fmt), sx("args", args.iter().map(sx_expr).collect()), line.to_string()]),
         Stmt::Bare(e, line) => sx("bare", vec![sx_expr(e), line.to_string()]),
+        Stmt::Void { func, cond, line } => sx("void", vec![q(func), sx_expr(cond), line.to_string()]),
         Stmt::Switch { value, cases, default, line } => {
             let cases = sx(
                 "cases",

@@ -494,6 +494,10 @@ impl Checker<'_> {
                     }
                 }
             }
+            Stmt::Void { func, cond, line } => {
+                self.use_name(func, *line);
+                self.expr(cond);
+            }
             Stmt::Switch { value, cases, default, .. } => {
                 self.expr(value);
                 for c in cases {
@@ -723,7 +727,8 @@ fn stmt_line(s: &Stmt) -> usize {
         | Stmt::Try { line, .. }
         | Stmt::Destructure { line, .. }
         | Stmt::Print { line, .. }
-        | Stmt::Switch { line, .. } => *line,
+        | Stmt::Switch { line, .. }
+        | Stmt::Void { line, .. } => *line,
         Stmt::Expr(_, l) | Stmt::Return(_, l) | Stmt::Break(l) | Stmt::Continue(l) | Stmt::Throw(_, l) | Stmt::Bare(_, l) => *l,
         Stmt::Block(_) => 0,
     }

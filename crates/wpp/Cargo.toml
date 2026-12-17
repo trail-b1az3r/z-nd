@@ -1,0 +1,18 @@
+[package]
+name = "wpp"
+description = "wpp (Wetstone plus plus): the optional native compiler for Zsharpend — reads a project's .wtf and a .cps (compiler plus script) and writes a machine-code .zzz executable."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "wpp"
+path = "src/main.rs"
+
+[dependencies]
+zsharpend = { path = "../zsharpend" }
+whetstone = { path = "../whetstone" }
+serde = { workspace = true }
+toml = "0.9"

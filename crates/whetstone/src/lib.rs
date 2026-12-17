@@ -331,7 +331,7 @@ impl Bundle {
         let host = self.host.clone();
         let page = (opts.page_url.clone().unwrap_or_else(|| "https://example.com/".into()), opts.page_title.clone().unwrap_or_else(|| "Example".into()));
         let seed = opts.seed;
-        let (vm, tree) = (opts.vm, opts.tree);
+        let (vm, tree, live) = (opts.vm, opts.tree, opts.live);
         Program::load_with(
             &self.entry,
             &read,
@@ -346,6 +346,7 @@ impl Bundle {
                 if tree {
                     it.vm = false;
                 }
+                it.live = live;
             },
             Options { extenders: &ext_refs, extensions: self.extensions.clone() },
         )
@@ -386,6 +387,8 @@ pub struct RunOptions {
     pub vm: bool,
     /// Run on the tree walker instead of the VM (also `ZSHARPEND_VM=0`).
     pub tree: bool,
+    /// A real terminal: `canv("show")` draws at once and `canv("sleep")` waits.
+    pub live: bool,
 }
 
 /// The canvas a program left in `canvas` or `screen`, as PNG.

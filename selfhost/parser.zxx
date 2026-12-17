@@ -12,7 +12,7 @@
 // `k` names its kind: items "func" "struct" "impl" "enum" "trait"
 // "importmod" "on" "import" "stmt", statements "let" "assign" "expr" "if"
 // "while" "for" "return" "break" "continue" "throw" "try" "block"
-// "destructure" "print" "bare" "switch", expressions "null" "bool" "int"
+// "destructure" "print" "bare" "switch" "void", expressions "null" "bool" "int"
 // "float" "str" "color" "var" "list" "map" "structlit" "unary" "binary"
 // "ternary" "call" "index" "field" "lambda" "range" "match" "comp"
 // "subscript" "tryop" "named" "path".
@@ -560,6 +560,20 @@ fn names_list(p) {
 fn stmt(p) {
     let line = tline(p)
     if at_cng(p) { return cng(p, line) }
+    // `void:Name:[cond]`
+    if at_kw(p, "void") and is_op(peek_at(p, 1), ":") {
+        advance(p)
+        advance(p)
+        let target = ident(p)
+        expect_op(p, ":")
+        expect_op(p, "[")
+        skip_nl(p)
+        let cond = expr(p, false)
+        skip_nl(p)
+        expect_op(p, "]")
+        end_stmt(p)
+        return { k: "void", target: target, cond: cond, line: line }
+    }
     let is_global = eat_kw(p, "global")
     if at_kw(p, "let") or at_kw(p, "const") or at_kw(p, "var") {
         let constant = at_kw(p, "const")
@@ -1403,6 +1417,7 @@ fn sx_stmt(s) {
     if k == "destructure" { return sx("destructure", [sx("names", [q(n) for n in s.names]), sx_expr(s.value), b(s.declare), str(s.line)]) }
     if k == "print" { return sx("print", [sx_expr(s.fmt), sx("args", [sx_expr(a) for a in s.args]), str(s.line)]) }
     if k == "bare" { return sx("bare", [sx_expr(s.e), str(s.line)]) }
+    if k == "void" { return sx("void", [q(s.target), sx_expr(s.cond), str(s.line)]) }
     // switch
     let cases = sx("cases", [sx("case", [sx("pats", [sx("pat", [sx_expr(pt.a), opt(pt.b, sx_expr)]) for pt in c.pats]), sx_block(c.body)]) for c in s.cases])
     return sx("switch", [sx_expr(s.value), cases, opt(s.default_body, sx_block), str(s.line)])

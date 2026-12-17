@@ -609,6 +609,20 @@ impl Parser {
         if self.at_cng() {
             return self.cng(line);
         }
+        // `void:Name:[cond]`
+        if self.peek() == &Tok::Ident("void".into()) && self.peek_at(1) == &Tok::Op(":") {
+            self.next();
+            self.next();
+            let func = self.ident()?;
+            self.expect_op(":")?;
+            self.expect_op("[")?;
+            self.skip_nl();
+            let cond = self.expr(false)?;
+            self.skip_nl();
+            self.expect_op("]")?;
+            self.end_stmt()?;
+            return Ok(Stmt::Void { func, cond, line });
+        }
         let global = self.eat_kw("global");
         if self.at_kw("let") || self.at_kw("const") || self.at_kw("var") {
             let constant = self.at_kw("const");

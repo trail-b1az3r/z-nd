@@ -213,6 +213,7 @@ pub fn builtin(name: &str) -> Option<Value> {
             it.output.push(s.join(" "));
             Ok(Value::Null)
         }),
+        "canv" => f(name, canv),
         // ── Conversion / inspection ──
         // ── Characters and their codes ──
         "chr" => f(name, |_, a| {
@@ -611,7 +612,7 @@ pub const GLOBALS: &[&str] = &[
     "trim", "split", "contains", "starts_with", "ends_with", "replace", "chars", "index_of", "repeat", "keys", "values", "has", "remove", "get",
     "NVec2", "vec2", "assert", "Canvas", "enumerate", "items", "any", "all", "list", "printf", "format", "Some", "Ok", "Err", "is_ok", "is_err",
     "is_some", "is_none", "unwrap", "unwrap_or", "type_of", "is_type", "is_number", "is_int", "is_float", "is_string", "is_bool", "is_list", "is_map", "is_null",
-    "Type", "is", "as", "try_as",
+    "Type", "is", "as", "try_as", "canv",
 ];
 
 pub fn install(it: &mut Interp) {
@@ -671,4 +672,99 @@ pub fn method(_it: &mut Interp, _v: &Value, name: &str) -> Option<Value> {
     } else {
         None
     }
+}
+
+// ── canv: a character canvas for terminal apps ─────────────────────────
+
+/// The grid `canv(…)` draws on: one character per cell.
+#[derive(Clone, Debug)]
+pub struct TermCanvas {
+    pub w: usize,
+    pub h: usize,
+    pub cells: Vec<char>,
+}
+
+impl Default for TermCanvas {
+    fn default() -> Self {
+        TermCanvas { w: 80, h: 24, cells: vec![' '; 80 * 24] }
+    }
+}
+
+/// The largest canvas (the native compiler, wpp, reserves this much).
+pub const CANV_MAX: (i64, i64) = (500, 200);
+
+impl TermCanvas {
+    pub fn put(&mut self, x: i64, y: i64, text: &str) {
+        let (mut col, mut row) = (x, y);
+        for c in text.chars() {
+            if c == '\n' {
+                row += 1;
+                col = x;
+                continue;
+            }
+            if col >= 0 && row >= 0 && (col as usize) < self.w && (row as usize) < self.h {
+                self.cells[row as usize * self.w + col as usize] = c;
+            }
+            col += 1;
+        }
+    }
+
+    /// The frame: cursor home, then every row and a newline.
+    pub fn frame(&self) -> String {
+        let mut s = String::from("\x1b[H");
+        for row in self.cells.chunks(self.w) {
+            s.extend(row.iter());
+            s.push('\n');
+        }
+        s
+    }
+}
+
+/// `canv(op, …)`: `"size", w, h` · `"clear"` · `"put", x, y, text` ·
+/// `"show"` · `"sleep", ms` · `"width"` · `"height"` · `"begin"` · `"end"`.
+fn canv(it: &mut Interp, a: Vec<Value>) -> R {
+    let op = text(&a, 0);
+    let emit = |it: &mut Interp, s: String| {
+        if it.live {
+            use std::io::Write;
+            let mut out = std::io::stdout().lock();
+            for o in it.output.drain(..) {
+                let _ = out.write_all(o.as_bytes());
+            }
+            let _ = out.write_all(s.as_bytes());
+            let _ = out.flush();
+        } else {
+            it.output.push(s);
+        }
+    };
+    match op.as_str() {
+        "size" => {
+            let (w, h) = (int(&a, 1, "canv size")?, int(&a, 2, "canv size")?);
+            if !(1..=CANV_MAX.0).contains(&w) || !(1..=CANV_MAX.1).contains(&h) {
+                return Err(format!("canv: size must be 1..{} by 1..{}", CANV_MAX.0, CANV_MAX.1));
+            }
+            it.term = TermCanvas { w: w as usize, h: h as usize, cells: vec![' '; (w * h) as usize] };
+        }
+        "clear" => it.term.cells.fill(' '),
+        "put" => {
+            let (x, y) = (int(&a, 1, "canv put")?, int(&a, 2, "canv put")?);
+            it.term.put(x, y, &text(&a, 3));
+        }
+        "show" => {
+            let f = it.term.frame();
+            emit(it, f);
+        }
+        "sleep" => {
+            let ms = int(&a, 1, "canv sleep")?;
+            if it.live && ms > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(ms as u64));
+            }
+        }
+        "width" => return Ok(Value::Int(it.term.w as i64)),
+        "height" => return Ok(Value::Int(it.term.h as i64)),
+        "begin" => emit(it, "\x1b[?25l\x1b[2J".into()),
+        "end" => emit(it, "\x1b[0m\x1b[?25h".into()),
+        other => return Err(format!("canv: unknown operation \"{other}\" (size, clear, put, show, sleep, width, height, begin, end)")),
+    }
+    Ok(Value::Null)
 }
