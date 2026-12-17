@@ -93,12 +93,69 @@ fn same_output_as_whetstone() {
     assert_eq!(got, want);
 }
 
+const FLOATS_AND_LISTS: &str = r#"
+fn Avg(xs) {
+    let total = 0.0
+    for x in xs { total += x }
+    return total / len(xs)
+}
+
+fn Main() {
+    Printl(0.1 + 0.2, 1.0, -0.0, 3.5, 1e20, 1e15, 123456.789, 1.0 / 3.0, 5e-324, 1.7976931348623157e308)
+    Printl(1e-7, 100.0 * 1.1, 7 / 2.0, 7 % 2.5, -7.5 % 2.0, 2 ** -1, 1.5 ** 3, sqrt(2.0))
+    Printl(int(3.9), int(-3.9), floor(-2.5), ceil(2.1), round(2.5), round(-2.5), abs(-4.25), min(3.5, 2.5), max(1, 9))
+    Printl(1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0, 1 < 2.5, 2.5 == 2.5, 3 == 3.0)
+    let xs = [3, 1, 4, 1, 5]
+    push(xs, 9)
+    xs.push(2)
+    xs[0] = 10
+    xs[-1] += 5
+    Printl(xs, len(xs), xs[2], xs[-2], pop(xs), xs)
+    let names = ["ann", "bob"]
+    Printl(names, names + ["cy"], len("héllo"))
+    let grid: list<list<int>> = []
+    for r in 0..3 {
+        let row = []
+        for c in 0..3 { push(row, r * c) }
+        push(grid, row)
+    }
+    Printl(grid, grid[2][2], [true, false])
+    let fs = [1.5, 2.0, 3.25]
+    Printl(fs, Avg(fs))
+    for i, v in names { Printl(i, v) }
+    "%f %.2f %.0f %.0f %.3f %d %s\n", 3.14159, 2.675, 0.5, 1.5, -0.0004, 7.9, [1, 2];
+    let seed = 12345
+    let scale = 1.0
+    for i in 0..400 {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let x = float(seed) / 2147483648.0
+        if i % 7 == 0 { scale = scale * 1000.0 }
+        if i % 11 == 0 { scale = scale / 1e9 }
+        if scale > 1e300 || scale < 1e-300 { scale = 1.0 }
+        Printl(x * scale, -x / scale)
+        "%.3f %.12f\n", x * scale, x;
+    }
+}
+"#;
+
+#[test]
+fn floats_and_lists_print_as_whetstone_prints_them() {
+    let dir = project("floats", &[("src/main.zxx", FLOATS_AND_LISTS)]);
+    let (want, ok) = whetstone(&dir);
+    assert!(ok);
+    let (got, err, ok) = native(&dir);
+    assert!(ok, "{err}");
+    assert_eq!(got, want);
+}
+
 #[test]
 fn runtime_errors_stop_the_program() {
     for (src, msg) in [
         ("fn Main() {\n let x = 9223372036854775807\n Printl(x + 1)\n}\n", "number too large"),
         ("fn Main() {\n let z = 0\n Printl(5 / z)\n}\n", "division by zero"),
         ("fn F() { Printl(\"f\") }\nfn Main() {\n F()\n void:F:[true]\n}\n", "has already run"),
+        ("fn Main() {\n let xs = [1, 2]\n Printl(xs[5])\n}\n", "error: index 5 is outside the list (length 2)"),
+        ("fn Main() {\n let xs = [1, 2]\n xs[-3] = 4\n}\n", "error: line 3: index -1 is outside the list (length 2)"),
     ] {
         let dir = project("errors", &[("src/main.zxx", src)]);
         let (_, ok) = whetstone(&dir);
@@ -110,9 +167,12 @@ fn runtime_errors_stop_the_program() {
 
 #[test]
 fn unsupported_code_is_refused_by_line() {
-    let dir = project("refuse", &[("src/main.zxx", "fn Main() {\n let xs = [1, 2]\n Printl(xs)\n}\n")]);
+    let dir = project("refuse", &[("src/main.zxx", "fn Main() {\n let m = {\"a\": 1}\n Printl(m)\n}\n")]);
     let e = wpp::build(&dir, &dir.join("release.cps"), None).err().unwrap();
-    assert!(e.contains("src/main.zxx:2") && e.contains("lists"), "{e}");
+    assert!(e.contains("src/main.zxx:2") && e.contains("maps"), "{e}");
+    let dir = project("mixed", &[("src/main.zxx", "fn Main() {\n let xs = [1.5, 2]\n Printl(xs)\n}\n")]);
+    let e = wpp::build(&dir, &dir.join("release.cps"), None).err().unwrap();
+    assert!(e.contains("src/main.zxx:2") && e.contains("one type"), "{e}");
 }
 
 #[test]
