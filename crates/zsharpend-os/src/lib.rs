@@ -813,7 +813,7 @@ fn glob_match(pat: &[char], s: &[char]) -> bool {
         Some('*') => (0..=s.len()).any(|i| glob_match(&pat[1..], &s[i..])),
         Some('?') => !s.is_empty() && glob_match(&pat[1..], &s[1..]),
         Some('[') => {
-            let Some(close) = pat.iter().skip(1).position(|c| *c == ']').map(|p| p + 1) else {
+            let Some(close) = bracket_close(pat) else {
                 return s.first() == Some(&'[') && glob_match(&pat[1..], &s[1..]);
             };
             let Some(c) = s.first() else { return false };
@@ -822,6 +822,17 @@ fn glob_match(pat: &[char], s: &[char]) -> bool {
             let mut hit = false;
             let mut i = 0;
             while i < set.len() {
+                if set[i] == '[' && set.get(i + 1) == Some(&':') {
+                    // [:alpha:] and the other POSIX classes
+                    if let Some(end) = (i + 2..set.len().saturating_sub(1)).find(|&k| set[k] == ':' && set[k + 1] == ']') {
+                        let name: String = set[i + 2..end].iter().collect();
+                        if posix_class(&name, *c) {
+                            hit = true;
+                        }
+                        i = end + 2;
+                        continue;
+                    }
+                }
                 if i + 2 < set.len() && set[i + 1] == '-' {
                     if set[i] <= *c && *c <= set[i + 2] {
                         hit = true;
@@ -837,6 +848,50 @@ fn glob_match(pat: &[char], s: &[char]) -> bool {
             hit != neg && glob_match(&pat[close + 1..], &s[1..])
         }
         Some(c) => s.first() == Some(c) && glob_match(&pat[1..], &s[1..]),
+    }
+}
+
+/// Where the `]` closing the bracket expression at `pat[0]` is: a `]` right
+/// after `[` or `[!` is a member, and `[:class:]` is skipped whole.
+fn bracket_close(pat: &[char]) -> Option<usize> {
+    let mut i = 1;
+    if matches!(pat.get(i), Some('!') | Some('^')) {
+        i += 1;
+    }
+    if pat.get(i) == Some(&']') {
+        i += 1;
+    }
+    while i < pat.len() {
+        if pat[i] == '[' && pat.get(i + 1) == Some(&':') {
+            if let Some(end) = (i + 2..pat.len().saturating_sub(1)).find(|&k| pat[k] == ':' && pat[k + 1] == ']') {
+                i = end + 2;
+                continue;
+            }
+        }
+        if pat[i] == ']' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn posix_class(name: &str, c: char) -> bool {
+    match name {
+        "alpha" => c.is_alphabetic(),
+        "digit" => c.is_ascii_digit(),
+        "alnum" => c.is_alphanumeric(),
+        "upper" => c.is_uppercase(),
+        "lower" => c.is_lowercase(),
+        "space" => c.is_whitespace(),
+        "blank" => c == ' ' || c == '\t',
+        "punct" => c.is_ascii_punctuation(),
+        "xdigit" => c.is_ascii_hexdigit(),
+        "cntrl" => c.is_control(),
+        "print" => !c.is_control(),
+        "graph" => !c.is_control() && !c.is_whitespace(),
+        "word" => c.is_alphanumeric() || c == '_',
+        _ => false,
     }
 }
 
@@ -1401,6 +1456,11 @@ mod glob_tests {
     use super::fnmatch;
     #[test]
     fn extended_groups() {
+        assert!(fnmatch("[[:alpha:]]*", "abc"));
+        assert!(!fnmatch("[[:alpha:]]", "1"));
+        assert!(fnmatch("[![:space:]]", "x"));
+        assert!(fnmatch("[]x]", "]"));
+        assert!(fnmatch("[[:digit:]-]", "-"));
         assert!(fnmatch("@(foo|bar)", "bar"));
         assert!(!fnmatch("@(foo|bar)", "baz"));
         assert!(fnmatch("*.@(jpg|png)", "a.png"));
