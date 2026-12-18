@@ -65,7 +65,9 @@ pub fn attach(runtime: &[u8], bundle: &Bundle) -> Vec<u8> {
 pub fn run_if_embedded() -> Option<ExitCode> {
     let exe = std::env::current_exe().ok()?;
     let bundle = read_embedded(&exe)?;
-    zsharpend_os::set_program_args(std::env::args().skip(1).collect());
+    let mut argv = std::env::args_os().map(|a| a.to_string_lossy().into_owned());
+    zsharpend_os::set_program_argv0(argv.next().unwrap_or_default());
+    zsharpend_os::set_program_args(argv.collect());
     // the same deep stack `whetstone run` gives programs
     let worker = std::thread::Builder::new().stack_size(1 << 30).spawn(move || {
         let opts = RunOptions { page_url: None, page_title: None, seed: None, vm: false, tree: false, live: true };

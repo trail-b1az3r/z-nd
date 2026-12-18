@@ -147,6 +147,12 @@ The absolute path with links resolved, or `null`.
 ::: function os.getenv(name)
 An environment variable, or `null`. `os.setenv(name, value)` and `os.unsetenv(name)` change them; `os.environ()` is all of them as a map.
 :::
+::: function os.argv0()
+The name the program was started as (`argv[0]`). A login shell is started with a name that begins with `-`, such as `-spire`. In a [wpp](wpp.md)-built `.zzz` it's the executable's own name; under `whetstone run` it's Whetstone's.
+:::
+::: function os.exe()
+The running executable's full path, or `null` if the system won't say.
+:::
 ::: function os.home()
 `$HOME`. Also `os.user()`, `os.hostname()`, `os.is_root()`.
 :::

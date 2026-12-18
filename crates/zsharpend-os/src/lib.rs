@@ -61,6 +61,18 @@ pub fn set_program_args(args: Vec<String>) {
     *PROGRAM_ARGS.lock().unwrap() = Some(args);
 }
 
+/// The name the program was started as (`argv[0]`), when the host isn't
+/// the process itself: a wpp-built executable sets its own.
+static PROGRAM_ARGV0: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn set_program_argv0(name: String) {
+    *PROGRAM_ARGV0.lock().unwrap() = Some(name);
+}
+
+fn program_argv0() -> String {
+    PROGRAM_ARGV0.lock().unwrap().clone().or_else(|| std::env::args_os().next().map(|a| a.to_string_lossy().into_owned())).unwrap_or_default()
+}
+
 type R = Result<Value, String>;
 
 static ORIG_TERMIOS: Mutex<Option<libc::termios>> = Mutex::new(None);
@@ -1295,6 +1307,10 @@ fn module(args: Vec<String>) -> Value {
             Ok(Value::Null)
         }),
         f("environ", |_, _| Ok(Value::map(std::env::vars().map(|(k, v)| (k, Value::str(&v))).collect()))),
+        // the name this program was started as; a login shell's starts with "-"
+        f("argv0", |_, _| Ok(Value::str(&program_argv0()))),
+        // the running executable's full path
+        f("exe", |_, _| Ok(std::env::current_exe().map(|p| Value::str(&p.display().to_string())).unwrap_or(Value::Null))),
         f("home", |_, _| Ok(Value::str(&std::env::var("HOME").unwrap_or_else(|_| "/".into())))),
         f("user", |_, _| {
             if let Ok(u) = std::env::var("USER") {

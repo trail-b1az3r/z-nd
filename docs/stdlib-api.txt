@@ -199,6 +199,7 @@ gfx3d.torus
 [extender os]
 os
 os.args
+os.argv0
 os.chdir
 os.chr
 os.close
@@ -207,6 +208,7 @@ os.dup
 os.dup2
 os.environ
 os.ewrite
+os.exe
 os.exec
 os.exit
 os.flush
