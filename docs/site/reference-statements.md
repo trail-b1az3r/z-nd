@@ -113,6 +113,23 @@ fn Main() {
 
 The condition is checked again at every call, so it can stop being true. A program built with [wpp](wpp.md) may only use top-level variables and functions in the condition.
 
+## active fn: functions that run only inline
+
+`active fn` declares a function that can only be run where it's written: called directly by name, `Name(…)`. Whetstone refuses, before the program runs, any other use of the name: storing it in a variable, passing it to another function, returning it or putting it in a list. An active function also can't call itself.
+
+```zxx run
+active fn Twice(x) {
+    return x * 2
+}
+
+fn Main() {
+    Printl(Twice(21))        // fine: called inline
+    // let f = Twice         // error: `Twice` is an active function
+}
+```
+
+Use it for small helpers that should read as part of the code around them rather than be handed around as values. A local variable with the same name hides the function, as usual. `active` is only a keyword right before `fn` or `func`, so a variable called `active` still works.
+
 ## Printing statements
 
 A string literal alone prints it, without a line break. With values after it, it's a printf format:

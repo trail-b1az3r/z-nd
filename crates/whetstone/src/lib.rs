@@ -18,6 +18,7 @@
 //!    functions installed.
 
 pub mod check;
+pub mod embed;
 pub mod wtf;
 
 use std::collections::BTreeMap;
@@ -33,7 +34,7 @@ pub use check::{Diagnostic, Severity};
 
 /// Script extenders built into this Whetstone.
 pub fn extenders() -> Vec<Box<dyn Extender>> {
-    vec![Box::new(zsharpend_nd::Nd), Box::new(zsharpend_3d::Gfx3d), Box::new(zsharpend_os::Os::from_process_args())]
+    vec![Box::new(zsharpend_nd::Nd), Box::new(zsharpend_3d::Gfx3d), Box::new(zsharpend_os::Os::from_process_args()), Box::new(zsharpend_os::Apps)]
 }
 
 fn find_extenders(names: &[String]) -> Result<Vec<Box<dyn Extender>>, String> {

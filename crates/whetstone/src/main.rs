@@ -27,6 +27,9 @@ USAGE
 Installed modules live in $ZSHARPEND_HOME/modules (default ~/.zsharpend/modules).";
 
 fn main() -> ExitCode {
+    if let Some(code) = whetstone::embed::run_if_embedded() {
+        return code;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The interpreter walks the syntax tree recursively; give programs
     // (deeply recursive ones, or `os` programs with a raised call depth)

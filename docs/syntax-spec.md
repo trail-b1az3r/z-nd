@@ -54,9 +54,9 @@ Reserved only in `.zxx`:
 fn enum trait loop elif switch case mut from None True False
 ```
 
-`as`, `is`, `default`, `cng` and type names (`int`, `text`, …) are not
+`as`, `is`, `default`, `cng`, `active` and type names (`int`, `text`, …) are not
 reserved; they are recognised by position (`cng` only as `cng(…) [`, so a
-function called `cng` still works).
+function called `cng` still works; `active` only right before `fn` or `func`).
 
 ## Declarations
 
@@ -72,7 +72,12 @@ const NAME = expr
 import "file.zsx" | "file.zxx" | module [as alias] | from module import a, b
 on event(params) { body }
 @decorator                                 // .zxx, before fn
+active fn Name(params) { body }            // .zxx: callable only inline, Name(…)
 ```
+
+An `active fn` can only be called directly, as `Name(…)`: using its name as
+a value (storing it, passing it, returning it) or calling it from inside
+itself is a check error. It otherwise behaves like any function.
 
 Parameters: `name`, `name: Type`, `name = default`. Calls may pass keyword
 arguments (`box(width=5)`) in `.zxx`. `Main()` is the entry point.

@@ -74,6 +74,8 @@ struct Checker<'a> {
     structs: &'a HashMap<String, Vec<String>>,
     /// The line of the statement being checked (for expressions without one).
     cur: usize,
+    /// The functions being checked, innermost last.
+    in_fn: Vec<String>,
 }
 
 /// Names every program can see: built-ins, what the host and extenders add.
@@ -162,6 +164,7 @@ pub fn check(units: &[Unit], known: &Known, gpu_names: &[String]) -> Vec<Diagnos
             enums: &enums,
             structs: &structs,
             cur: 0,
+            in_fn: vec![],
         };
         for it in &u.items {
             c.item(it, &traits);
@@ -340,6 +343,7 @@ impl Checker<'_> {
 
     fn func(&mut self, f: &FuncDef, _method: bool) {
         let Some(body) = &f.body else { return };
+        self.in_fn.push(f.name.clone());
         self.push();
         for p in &f.params {
             if let Some(d) = &p.default {
@@ -349,6 +353,12 @@ impl Checker<'_> {
         }
         self.block(body);
         self.pop();
+        self.in_fn.pop();
+    }
+
+    /// The `active fn` that `n` names here, if any (a local of that name shadows it).
+    fn active_fn(&self, n: &str) -> bool {
+        !self.scopes.iter().any(|s| s.contains_key(n)) && self.funcs.get(n).is_some_and(|f| f.active)
     }
 
     fn block(&mut self, b: &[Stmt]) {
@@ -565,7 +575,12 @@ impl Checker<'_> {
                     }
                 }
             }
-            Expr::Var(n, line) => self.use_name(n, *line),
+            Expr::Var(n, line) => {
+                if self.active_fn(n) {
+                    self.err(*line, format!("`{n}` is an active function: it can only be called inline, as `{n}(…)`, not used as a value"));
+                }
+                self.use_name(n, *line)
+            }
             Expr::List(xs) => xs.iter().for_each(|x| self.expr(x)),
             Expr::Map(kv) => {
                 for (k, v) in kv {
@@ -596,7 +611,15 @@ impl Checker<'_> {
                 self.expr(c);
             }
             Expr::Call(callee, args, line) => {
-                self.expr(callee);
+                match &**callee {
+                    Expr::Var(n, l) if self.active_fn(n) => {
+                        if self.in_fn.iter().any(|f| f == n) {
+                            self.err(*l, format!("`{n}` is an active function, so it can't call itself (it runs inline)"));
+                        }
+                        self.use_name(n, *l);
+                    }
+                    c => self.expr(c),
+                }
                 for a in args {
                     match a {
                         Expr::Named(_, v) => self.expr(v),

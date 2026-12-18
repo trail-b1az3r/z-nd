@@ -16,12 +16,14 @@ library-builtins.md
 library-nd.md
 library-gfx3d.md
 library-os.md
+library-apps.md
 library-canvas.md
 # Whetstone
 whetstone.md
 wtf.md
 wpp.md
 # Extending and Embedding
+plugins.md
 extending.md
 embedding.md
 zsharp.md

@@ -184,6 +184,14 @@ impl Parser {
             let f = self.func(true)?;
             return Ok(Item::Func(Rc::new(f)));
         }
+        // `active fn name(…)`: a function that can only be called inline.
+        if self.zxx() && self.at_kw("active") && matches!(self.peek_at(1), Tok::Ident(k) if k == "fn" || k == "func") {
+            self.next();
+            self.next();
+            let mut f = self.func(self.kind == Kind::Header)?;
+            f.active = true;
+            return Ok(Item::Func(Rc::new(f)));
+        }
         if self.eat_kw("func") || (self.zxx() && self.eat_kw("fn")) {
             let f = self.func(self.kind == Kind::Header)?;
             return Ok(Item::Func(Rc::new(f)));
@@ -293,7 +301,7 @@ impl Parser {
                         }
                         let body = if matches!(self.peek_at(n), Tok::Op("{")) { Some(self.block()?) } else { None };
                         self.end_stmt()?;
-                        methods.push(Rc::new(FuncDef { name: fname, params, ret, body, line: l }));
+                        methods.push(Rc::new(FuncDef { name: fname, params, ret, body, line: l, active: false }));
                     }
                     return Ok(Item::Trait { name, methods, line });
                 }
@@ -577,13 +585,13 @@ impl Parser {
                 return Err(format!("line {line}: an `extern func` has no body"));
             }
             self.end_stmt()?;
-            return Ok(FuncDef { name, params, ret, body: None, line });
+            return Ok(FuncDef { name, params, ret, body: None, line, active: false });
         }
         if !has_body {
             return Err(format!("line {line}: `{name}` needs a body `{{ … }}`"));
         }
         let body = self.block()?;
-        Ok(FuncDef { name, params, ret, body: Some(body), line })
+        Ok(FuncDef { name, params, ret, body: Some(body), line, active: false })
     }
 
     // ── Statements ─────────────────────────────────────────────────────
@@ -1435,7 +1443,7 @@ impl Parser {
                     }
                 }
                 let body = if self.at_op("{") { self.block()? } else { vec![Stmt::Return(Some(self.expr(ns)?), line)] };
-                Ok(Expr::Lambda(Rc::new(FuncDef { name: "lambda".into(), params, ret: None, body: Some(body), line })))
+                Ok(Expr::Lambda(Rc::new(FuncDef { name: "lambda".into(), params, ret: None, body: Some(body), line, active: false })))
             }
             Tok::Ident(_) if self.zxx() && self.type_ahead() => {
                 // `list<int>`, `map<text, int>`, `int?` as values: `x.is(list<int>)`.
@@ -1472,14 +1480,14 @@ impl Parser {
                     let params = self.params()?;
                     let ret = if self.eat_op("->") { Some(self.ty()?) } else { None };
                     let body = self.block()?;
-                    Ok(Expr::Lambda(Rc::new(FuncDef { name: "lambda".into(), params, ret, body: Some(body), line })))
+                    Ok(Expr::Lambda(Rc::new(FuncDef { name: "lambda".into(), params, ret, body: Some(body), line, active: false })))
                 }
                 "func" => {
                     self.next();
                     let params = self.params()?;
                     let ret = if self.eat_op("->") { Some(self.ty()?) } else { None };
                     let body = self.block()?;
-                    Ok(Expr::Lambda(Rc::new(FuncDef { name: "lambda".into(), params, ret, body: Some(body), line })))
+                    Ok(Expr::Lambda(Rc::new(FuncDef { name: "lambda".into(), params, ret, body: Some(body), line, active: false })))
                 }
                 "match" => {
                     self.next();

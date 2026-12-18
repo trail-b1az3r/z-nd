@@ -39,6 +39,14 @@ Zsharpend programs are `.zxx` files. The new syntax and its keywords (`fn`, `enu
 
 `import name` loads a module — one built into Whetstone, one in the project's `modules/` folder, or one installed with `whetstone install`. Extensions hook into every program a project builds; script extenders are Rust plugins that add modules and rewrite code. See [Extending Zsharpend](extending.md).
 
+## New in this release
+
+- [`pie`](library-builtins.md): the first 24 digits of π, as text.
+- [`active fn`](reference-statements.md): functions that can only be called inline, never used as a value.
+- [apps](library-apps.md): a built-in plugin for desktop apps (list, find, launch, open, notify, XDG folders).
+- [Plugins](plugins.md): one guide to built-in plugins, modules, extensions and script extenders.
+- [wpp](wpp.md#embedded-programs) can embed a program that it can't compile natively yet (`output.mode = "embed"` or `"auto"`).
+
 ## Whetstone and .wtf
 
 Whetstone compiles a project described by its [.wtf file](wtf.md): it parses every file the program reaches, checks the whole program (undefined names, wrong argument counts, unknown enum variants, printf formats and more), writes a self-contained bundle, and runs it. See [Whetstone](whetstone.md).

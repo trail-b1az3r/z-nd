@@ -125,6 +125,8 @@ pub struct FuncDef {
     /// None: a declaration only (.zsx header / `extern func`).
     pub body: Option<Vec<Stmt>>,
     pub line: usize,
+    /// `active fn`: may only be called inline, `name(…)`, never used as a value.
+    pub active: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

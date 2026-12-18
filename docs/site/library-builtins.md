@@ -278,6 +278,10 @@ A float in `0..1`, or an int from `lo` to `hi` inclusive. The host can seed it (
 2π.
 :::
 
+::: data pie
+The first 24 digits of π, as text: `"3.14159265358979323846264"`. A float holds only about 16 of them, so `pie` keeps the rest for printing and for programs that work with digits; `float(pie)` is the same number as `PI`.
+:::
+
 ## Colours
 
 ::: function rgb(r, g, b)

@@ -22,6 +22,8 @@ os = "linux"             # the only system so far
 
 [output]
 file = "build/orbit.zzz" # relative to the .cps; default <build.out>/<name>.zzz
+mode = "native"          # native (default), embed or auto: see below
+runtime = "wpp"          # embed only: the engine to copy (default: this wpp)
 
 [checks]
 overflow = true          # stop with "number too large", as Whetstone does
@@ -55,3 +57,20 @@ Floats print exactly as Whetstone prints them: the shortest digits that read bac
 - **Memory.** Lists are never freed: there's no garbage collector yet, so a program that builds lists in a long loop keeps using more memory.
 
 Anything else (maps, structs, enums, `match`, lambdas, slices, comprehensions, modules, script extenders, extensions, other hosts) is refused with the line it's on. Run that program with Whetstone instead.
+
+## Embedded programs
+
+A program that uses something the native compiler doesn't cover yet (maps, structs, lambdas, modules, [plugins](plugins.md) such as `os`) can still be built into one `.zzz`. With `mode = "embed"` in the `.cps` (or `wpp … --embed`), wpp checks and compiles the project as usual, then writes a copy of its own executable with the program's compiled bundle attached. When the `.zzz` runs, it finds the bundle and runs it on the built-in engine, with every built-in plugin and every argument passed through:
+
+```toml
+[output]
+file = "build/spire.zzz"
+mode = "embed"
+```
+
+```sh
+wpp . spire.cps            # wpp: wrote build/spire.zzz (6899328 bytes, embedded)
+./build/spire.zzz -c 'echo hi'
+```
+
+An embedded `.zzz` is a native executable that needs neither Whetstone nor the source files, and it starts without recompiling. Its code runs on Zsharpend's bytecode engine rather than as machine code, so it runs at Whetstone's speed, not the native compiler's. `mode = "auto"` compiles to machine code when it can and embeds when it can't. The `.zzz` is written beside the old one and then renamed over it, so a copy that's running isn't changed under it.

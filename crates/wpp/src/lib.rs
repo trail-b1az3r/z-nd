@@ -70,6 +70,14 @@ fn linux() -> String {
 #[serde(deny_unknown_fields)]
 pub struct Output {
     pub file: Option<String>,
+    /// "native" (the default): machine code from the program itself.
+    /// "embed": the program's bundle inside a copy of the engine, so every
+    /// part of the language and every script extender works.
+    /// "auto": native when wpp can compile the program, embed when not.
+    pub mode: Option<String>,
+    /// The engine an embedded .zzz copies: an executable built from this
+    /// workspace (wpp or whetstone). Default: this wpp.
+    pub runtime: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -97,6 +105,9 @@ pub fn parse_cps(text: &str, file: &str) -> Result<Cps, String> {
     if c.target.os != "linux" {
         return Err(format!("{file}: target.os \"{}\" isn't supported (wpp builds \"linux\")", c.target.os));
     }
+    if let Some(m) = c.output.mode.as_deref().filter(|m| !["native", "embed", "auto"].contains(m)) {
+        return Err(format!("{file}: output.mode \"{m}\" isn't one of native, embed, auto"));
+    }
     if c.output.file.as_deref().is_some_and(|f| !f.ends_with(".zzz")) {
         return Err(format!("{file}: output.file is a .zzz file"));
     }
@@ -107,6 +118,8 @@ pub fn parse_cps(text: &str, file: &str) -> Result<Cps, String> {
 pub struct Built {
     pub file: PathBuf,
     pub bytes: usize,
+    /// The program runs on the engine carried inside the .zzz.
+    pub embedded: bool,
     /// Whetstone's warnings (errors stop the build).
     pub warnings: Vec<String>,
 }
@@ -114,21 +127,21 @@ pub struct Built {
 /// Compile the project at `wtf` (a `.wtf` or its folder) with the `.cps`
 /// at `cps`; `out` overrides where the `.zzz` goes.
 pub fn build(wtf: &Path, cps: &Path, out: Option<&Path>) -> Result<Built, String> {
+    build_with(wtf, cps, out, None)
+}
+
+/// [`build`], with `mode` overriding the .cps's `output.mode`.
+pub fn build_with(wtf: &Path, cps: &Path, out: Option<&Path>, mode: Option<&str>) -> Result<Built, String> {
     if cps.extension().is_none_or(|x| x != "cps") {
         return Err(format!("{}: the compiler plus script is a .cps file", cps.display()));
     }
     let cps_text = std::fs::read_to_string(cps).map_err(|e| format!("{}: {e}", cps.display()))?;
     let script = parse_cps(&cps_text, &cps.display().to_string())?;
+    let mode = mode.or(script.output.mode.as_deref()).unwrap_or("native").to_string();
     let project = whetstone::Project::open(wtf)?;
     let p = &project.wtf;
     if p.project.host != "standalone" {
         return Err(format!("host \"{}\": wpp builds standalone programs only", p.project.host));
-    }
-    if !p.extenders.names.is_empty() {
-        return Err(format!("wpp can't compile script extenders ({}) to machine code yet", p.extenders.names.join(", ")));
-    }
-    if !p.extensions.names.is_empty() {
-        return Err("wpp can't compile extensions to machine code yet".into());
     }
     let b = project.compile()?;
     let mut warnings = vec![];
@@ -143,27 +156,54 @@ pub fn build(wtf: &Path, cps: &Path, out: Option<&Path>) -> Result<Built, String
         errors.extend(warnings);
         return Err(errors.join("\n"));
     }
-    let mut units = vec![];
-    let mut seen = std::collections::HashSet::new();
-    flatten(&b.bundle.sources, &p.project.entry, &mut units, &mut seen)?;
-    let code_addr = elf::BASE + elf::HEADERS;
-    let img = gen::compile(&units, gen::Options { overflow: script.checks.overflow }, code_addr)?;
-    let exe = elf::write(&img.bytes, img.bss, img.entry);
     let file = match (out, &script.output.file) {
         (Some(o), _) => o.to_path_buf(),
         (None, Some(f)) => cps.parent().unwrap_or(Path::new(".")).join(f),
         (None, None) => project.out_dir().join(format!("{}.zzz", p.project.name)),
     };
+    let native = if mode == "embed" { Err(String::new()) } else { native_image(&project, &b, &script) };
+    let (exe, embedded) = match native {
+        Ok(exe) => (exe, false),
+        Err(e) if mode == "native" => return Err(e),
+        Err(_) => {
+            let runtime_path = match &script.output.runtime {
+                Some(r) => cps.parent().unwrap_or(Path::new(".")).join(r),
+                None => std::env::current_exe().map_err(|e| format!("can't find this wpp to copy: {e}"))?,
+            };
+            let runtime = std::fs::read(&runtime_path).map_err(|e| format!("{}: {e}", runtime_path.display()))?;
+            (whetstone::embed::attach(&runtime, &b.bundle), true)
+        }
+    };
     if let Some(dir) = file.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    std::fs::write(&file, &exe).map_err(|e| format!("{}: {e}", file.display()))?;
+    // write beside, then rename, so a running copy of the .zzz isn't changed under it
+    let tmp = file.with_extension("zzz.tmp");
+    std::fs::write(&tmp, &exe).map_err(|e| format!("{}: {e}", tmp.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
     }
-    Ok(Built { file, bytes: exe.len(), warnings })
+    std::fs::rename(&tmp, &file).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(Built { file, bytes: exe.len(), embedded, warnings })
+}
+
+/// The program compiled to machine code, or why it can't be.
+fn native_image(project: &whetstone::Project, b: &whetstone::Build, script: &Cps) -> Result<Vec<u8>, String> {
+    let p = &project.wtf;
+    if !p.extenders.names.is_empty() {
+        return Err(format!("wpp can't compile script extenders ({}) to machine code yet (try output.mode = \"embed\")", p.extenders.names.join(", ")));
+    }
+    if !p.extensions.names.is_empty() {
+        return Err("wpp can't compile extensions to machine code yet (try output.mode = \"embed\")".into());
+    }
+    let mut units = vec![];
+    let mut seen = std::collections::HashSet::new();
+    flatten(&b.bundle.sources, &p.project.entry, &mut units, &mut seen)?;
+    let code_addr = elf::BASE + elf::HEADERS;
+    let img = gen::compile(&units, gen::Options { overflow: script.checks.overflow }, code_addr)?;
+    Ok(elf::write(&img.bytes, img.bss, img.entry))
 }
 
 /// The program's files in run order, with each `#include` put in place.

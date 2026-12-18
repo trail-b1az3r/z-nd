@@ -367,6 +367,8 @@ pub fn builtin(name: &str) -> Option<Value> {
         }),
         "PI" => Some(Value::Float(std::f64::consts::PI)),
         "TAU" => Some(Value::Float(std::f64::consts::TAU)),
+        // pi to 24 digits, as text (a float keeps only about 16 of them)
+        "pie" => Some(Value::Str(PIE.into())),
         // ── Colours ──
         "rgb" => f(name, |_, a| Ok(Value::Color(rgba(num(&a, 0, "rgb")?, num(&a, 1, "rgb")?, num(&a, 2, "rgb")?, 255.0)))),
         "rgba" => f(name, |_, a| {
@@ -605,9 +607,12 @@ pub fn builtin(name: &str) -> Option<Value> {
 }
 
 /// Every built-in global (the docs check that each one is documented).
+/// `pie`: the first 24 digits of pi.
+pub const PIE: &str = "3.14159265358979323846264";
+
 pub const GLOBALS: &[&str] = &[
     "Printl", "println", "Print", "print", "chr", "ord", "len", "str", "to_string", "int", "to_int", "float", "to_float", "bool", "type", "range", "abs", "floor",
-    "ceil", "round", "sqrt", "sin", "cos", "tan", "atan2", "pow", "min", "max", "clamp", "lerp", "random", "rand_value", "cng_changed", "PI", "TAU", "rgb", "rgba", "hsl", "mix",
+    "ceil", "round", "sqrt", "sin", "cos", "tan", "atan2", "pow", "min", "max", "clamp", "lerp", "random", "rand_value", "cng_changed", "PI", "TAU", "pie", "rgb", "rgba", "hsl", "mix",
     "with_alpha", "push", "pop", "map", "filter", "reduce", "sum", "sort", "reverse", "join", "first", "last", "slice", "zip", "upper", "lower",
     "trim", "split", "contains", "starts_with", "ends_with", "replace", "chars", "index_of", "repeat", "keys", "values", "has", "remove", "get",
     "NVec2", "vec2", "assert", "Canvas", "enumerate", "items", "any", "all", "list", "printf", "format", "Some", "Ok", "Err", "is_ok", "is_err",

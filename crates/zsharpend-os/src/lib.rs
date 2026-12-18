@@ -26,6 +26,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
+pub mod apps;
+pub use apps::Apps;
+
 use zsharpend::extend::{namespace, Extender};
 use zsharpend::{Interp, Value};
 
@@ -38,6 +41,9 @@ impl Os {
     /// Program arguments taken from this process's command line, after `--`
     /// (`whetstone run myproject -- one two`).
     pub fn from_process_args() -> Os {
+        if let Some(args) = PROGRAM_ARGS.lock().unwrap().clone() {
+            return Os { args };
+        }
         let all: Vec<String> = std::env::args().collect();
         let args = match all.iter().position(|a| a == "--") {
             Some(i) => all[i + 1..].to_vec(),
@@ -45,6 +51,14 @@ impl Os {
         };
         Os { args }
     }
+}
+
+/// Set by a host that passes arguments itself (a wpp-built executable gets
+/// them all, with no `--`); `from_process_args` then returns these.
+static PROGRAM_ARGS: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+pub fn set_program_args(args: Vec<String>) {
+    *PROGRAM_ARGS.lock().unwrap() = Some(args);
 }
 
 type R = Result<Value, String>;

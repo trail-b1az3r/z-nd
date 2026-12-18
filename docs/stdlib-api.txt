@@ -90,6 +90,7 @@ min
 mix
 number
 ord
+pie
 pop
 pow
 print
@@ -257,3 +258,19 @@ os.which
 os.width
 os.write
 os.write_file
+
+[extender apps]
+apps
+apps.cache_dir
+apps.command
+apps.config_dir
+apps.data_dir
+apps.dirs
+apps.find
+apps.get
+apps.launch
+apps.list
+apps.notify
+apps.open
+apps.running
+apps.state_dir
