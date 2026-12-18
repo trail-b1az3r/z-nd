@@ -525,13 +525,26 @@ fn run_pipeline(stages: Vec<Vec<String>>, o: Option<BTreeMap<String, Value>>) ->
                 std::mem::forget(child); // we reap it with waitpid
             }
             Err(e) => {
+                // the child ran pre_exec (setpgid, tcsetpgrp) before its exec
+                // failed, so the terminal now belongs to a group that's gone;
+                // take it back, or the shell is stopped on its next read
+                if foreground {
+                    unsafe {
+                        let old = libc::signal(libc::SIGTTOU, libc::SIG_IGN);
+                        libc::tcsetpgrp(0, libc::getpgrp());
+                        libc::signal(libc::SIGTTOU, old);
+                    }
+                }
                 let msg = if e.kind() == std::io::ErrorKind::NotFound {
                     format!("command not found: {}", argv[0])
+                } else if e.kind() == std::io::ErrorKind::PermissionDenied {
+                    format!("{}: permission denied (not executable? chmod +x {} to run it)", argv[0], argv[0])
                 } else {
                     format!("{}: {e}", argv[0])
                 };
+                // -1: not found (127), -2: found but couldn't run (126)
+                pids.push(if e.kind() == std::io::ErrorKind::NotFound { -1 } else { -2 });
                 errors.push(msg);
-                pids.push(-1);
             }
         }
         drop(cmd); // closes our copies of this stage's fds
@@ -597,7 +610,7 @@ fn run_pipeline(stages: Vec<Vec<String>>, o: Option<BTreeMap<String, Value>>) ->
     let mut stopped = false;
     for p in &pids {
         if *p < 0 {
-            statuses.push(Value::Int(127));
+            statuses.push(Value::Int(if *p == -2 { 126 } else { 127 }));
             continue;
         }
         let (st, stop) = wait_pid(*p);
