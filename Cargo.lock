@@ -507,7 +507,7 @@ checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "whetstone"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -532,7 +532,7 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 
 [[package]]
 name = "wpp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "toml",
@@ -542,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "zap"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -583,7 +583,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zsharpend"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "naga",
  "tiny-skia",
@@ -591,14 +591,14 @@ dependencies = [
 
 [[package]]
 name = "zsharpend-3d"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "zsharpend",
 ]
 
 [[package]]
 name = "zsharpend-docs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pulldown-cmark",
  "serde_json",
@@ -608,14 +608,14 @@ dependencies = [
 
 [[package]]
 name = "zsharpend-nd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "zsharpend",
 ]
 
 [[package]]
 name = "zsharpend-os"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "zsharpend",
