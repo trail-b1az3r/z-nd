@@ -2,7 +2,7 @@
 pkgname=zsharpend
 pkgver=0.1.1
 pkgrel=1
-_commit=COMMIT
+_commit=4e09747a6390abd0bca53c014b9e47bcc30f6b76
 pkgdesc="Zsharpend, a programming language: the whetstone compiler, the wpp native compiler, the zap package tool and zspp"
 arch=('x86_64' 'aarch64')
 url="https://github.com/trail-b1az3r/z-nd"
@@ -11,7 +11,7 @@ depends=('glibc' 'gcc-libs')
 makedepends=('cargo')
 provides=('whetstone' 'wpp')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/trail-b1az3r/z-nd/archive/$_commit.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('ff060e7c60d2a63cfc78b1fd68f823c22bd5b5ea3ff09376b006762ce5769c7d')
 # wpp turns a copy of itself into native programs; keep the binaries as cargo built them
 options=('!strip' '!debug' '!lto')
 
